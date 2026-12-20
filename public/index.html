@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tidewinds · Qwen vs Dolphin</title>
+  <meta name="description" content="Tidewinds: a 3D turn-based survival and trading game between two islands ruled by the local AI models Qwen and Dolphin.">
+  <meta name="theme-color" content="#f0e6d3">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/fonts.css">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/world.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-food" viewBox="0 0 24 24"><path d="M4 11h16a8 8 0 0 1-16 0Z"/><path d="M8 7c0-1.5 1-2 1-3.5M12 7c0-1.5 1-2 1-3.5M16 7c0-1.5 1-2 1-3.5"/></symbol>
+    <symbol id="i-wood" viewBox="0 0 24 24"><path d="M5 7h9a5 5 0 0 1 0 10H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="14.5" cy="12" r="2"/><path d="M6 10h5M6 14h5"/></symbol>
+    <symbol id="i-stone" viewBox="0 0 24 24"><path d="M4 18 8 8l6-4 6 7-2 7Z"/><path d="m8 8 5 4 7-1M13 12l-1 6"/></symbol>
+    <symbol id="i-farm" viewBox="0 0 24 24"><path d="M3 10 6 6l6-3 6 3 3 4v9H3Z"/><path d="M9 19v-6h6v6M3 10h18"/></symbol>
+    <symbol id="i-lumber" viewBox="0 0 24 24"><path d="M12 3 7 10h3l-4 6h5v4h2v-4h5l-4-6h3Z"/></symbol>
+    <symbol id="i-quarry" viewBox="0 0 24 24"><path d="M2 19 9 7l4 6 3-4 6 10Z"/><path d="m9.5 11 2.5 3 1.5-2"/></symbol>
+    <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5.5a3 3 0 0 1 0 5.8M17 14c2.4.8 4 3 4 6"/></symbol>
+    <symbol id="i-build" viewBox="0 0 24 24"><rect x="3" y="14" width="8" height="6" rx="1"/><rect x="11" y="14" width="8" height="6" rx="1"/><rect x="7" y="8" width="8" height="6" rx="1"/></symbol>
+    <symbol id="i-trade" viewBox="0 0 24 24"><path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-storm" viewBox="0 0 24 24"><path d="M7 16a4 4 0 0 1-.5-8 6 6 0 0 1 11.5 1.5A3.5 3.5 0 0 1 17.5 16H7Z"/><path d="m12 13-2 4h4l-2 4"/></symbol>
+    <symbol id="i-drought" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+    <symbol id="i-blight" viewBox="0 0 24 24"><path d="M5 19c0-8 5-13 14-13 0 9-5 14-13 14"/><path d="M5 19c3-5 6-8 10-10"/><circle cx="8" cy="6" r="1"/><circle cx="17" cy="18" r="1"/></symbol>
+    <symbol id="i-rockslide" viewBox="0 0 24 24"><path d="m3 20 7-11 4 5 3-4 5 10Z"/><circle cx="7" cy="5" r="1.5"/><circle cx="14" cy="6" r="1.2"/></symbol>
+    <symbol id="i-boom" viewBox="0 0 24 24"><path d="m12 3 2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2Z"/></symbol>
+    <symbol id="i-ship" viewBox="0 0 24 24"><path d="M3 15h18l-3 5H6Z"/><path d="M12 3v12M12 4l7 9h-7Z"/><path d="M2 22c2 0 2-1 4-1s2 1 4 1 2-1 4-1 2 1 4 1 2-1 4-1"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 11c2 0 2-2 4-2s2 2 4 2 2-2 4-2 2 2 4 2 2-2 4-2M2 17c2 0 2-2 4-2s2 2 4 2 2-2 4-2 2 2 4 2 2-2 4-2"/></symbol>
+    <symbol id="i-scroll" viewBox="0 0 24 24"><path d="M6 4h12v16H6zM9 8h6M9 12h6M9 16h4"/></symbol>
+    <symbol id="i-bot" viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9 13h.01M15 13h.01M9 16h6M3 12v3M21 12v3"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 5h12l-2 4 2 4H5"/></symbol>
+    <symbol id="i-crown" viewBox="0 0 24 24"><path d="m3 8 4 3 5-6 5 6 4-3-2 11H5Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4L4 9M4 5v4h4M4 13a8 8 0 0 0 14 4l2-2M20 19v-4h-4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M4 4v16l9-8ZM14 4v16l9-8Z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 4h4v16H7zM15 4h4v16h-4z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18Z"/><path d="M12 10v5M12 18h.01"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h3l1.5-2h7L17 7h3v12H4Z"/><circle cx="12" cy="13" r="3.4"/></symbol>
+    <symbol id="i-think" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-4 10.5V17h8v-3.5A6 6 0 0 0 12 3ZM9 20h6"/></symbol>
+  </svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48">
+          <circle cx="24" cy="24" r="22" fill="#17364a"/>
+          <circle cx="24" cy="24" r="16" fill="none" stroke="#e7d9bc" stroke-width="1" stroke-dasharray="2 3"/>
+          <path d="M24 10 28 20 38 24 28 28 24 38 20 28 10 24 20 20Z" fill="#f3e7cf"/>
+          <path d="M24 10 28 20 24 24Z" fill="#e0714f"/>
+          <path d="M24 38 20 28 24 24Z" fill="#2b7f86"/>
+          <circle cx="24" cy="24" r="2.2" fill="#17364a"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span class="eyebrow">A survival &amp; trading simulation</span>
+        <span class="wordmark">Tidewinds</span>
+      </div>
+    </div>
+
+    <div class="turn-block" id="turnBlock" aria-live="polite">
+      <div class="turn-label">
+        <span class="eyebrow">Turn</span>
+        <span class="turn-fraction"><strong id="turnNow">1</strong><span id="turnTotal">/ 12</span></span>
+      </div>
+      <div class="turn-status" id="turnStatus">Checking local models…</div>
+    </div>
+
+    <div class="controls" role="group" aria-label="Game controls">
+      <button id="runBtn" class="btn btn-primary" type="button" disabled>
+        <svg class="icon" aria-hidden="true"><use id="runIcon" href="#i-play"></use></svg>
+        <span id="runLabel">Run 1 Turn</span>
+      </button>
+      <button id="autoBtn" class="btn btn-secondary" type="button" aria-pressed="false" disabled>
+        <svg class="icon" aria-hidden="true"><use id="autoIcon" href="#i-forward"></use></svg>
+        <span id="autoLabel">Auto Run</span>
+      </button>
+      <label class="speed-wrap">
+        <span class="sr-only">Auto-run speed</span>
+        <select id="speedSelect" class="speed-select">
+          <option value="2200">Relaxed</option>
+          <option value="900">Quick</option>
+          <option value="250">Turbo</option>
+        </select>
+      </label>
+      <button id="modelsBtn" class="btn btn-ghost" type="button" title="Local models and game mode">
+        <span class="model-dot" id="modelDot" aria-hidden="true"></span>
+        Models
+      </button>
+      <button id="newBtn" class="btn btn-ghost" type="button">New Game</button>
+    </div>
+  </header>
+
+  <div id="alertBar" class="alert" role="status" hidden></div>
+
+  <main class="layout" id="layout">
+    <section class="world-col" aria-label="3D island world and island totals">
+      <div class="world-viewport" id="worldViewport" tabindex="0" aria-label="3D world with two islands. Drag to rotate, scroll to zoom, and right-drag or use W A S D to move across the water.">
+        <div class="world-canvas" id="worldCanvas" aria-hidden="true"></div>
+        <div class="world-loading" id="worldLoading"><span class="world-spinner" aria-hidden="true"></span><span>Building the 3D islands…</span></div>
+        <div class="world-fallback" id="worldFallback" hidden></div>
+
+        <div class="tide-report hud-report" id="tideReport" data-tone="calm">
+          <span class="tide-icon" id="tideIcon" aria-hidden="true"><svg class="icon"><use href="#i-wave"></use></svg></span>
+          <div class="tide-copy">
+            <div class="tide-meta"><span class="tide-label">Tide report</span><span class="tide-sep" aria-hidden="true">·</span><span class="tide-turn" id="tideTurn">Before turn 1</span></div>
+            <p id="tideText">The islands are quiet. Press Run 1 Turn to begin.</p>
+          </div>
+        </div>
+
+        <div class="hud-cam" role="group" aria-label="Camera views">
+          <button type="button" class="cam-btn is-active" data-cam="overview" title="Show both islands">Both islands</button>
+          <button type="button" class="cam-btn" data-cam="qwen" title="Fly to Qwen's Forest Isle">Forest Isle</button>
+          <button type="button" class="cam-btn" data-cam="dolphin" title="Fly to Dolphin's Stonehaven">Stonehaven</button>
+        </div>
+
+        <div class="hud-hint" aria-hidden="true">
+          <span><b>Drag</b> orbit</span>
+          <span><b>Scroll</b> zoom</span>
+          <span><b>Right-drag</b> or <b>W A S D</b> move</span>
+        </div>
+      </div>
+
+      <section class="hud" aria-label="Island totals, resources and buildings">
+        <!-- QWEN HUD -->
+        <article class="hud-island island-qwen" id="hudQwen" aria-labelledby="hudQwenName">
+          <header class="hud-island-head">
+            <span class="avatar avatar-sm avatar-qwen" aria-hidden="true">Q</span>
+            <div class="hud-island-title">
+              <h2 id="hudQwenName">Qwen's Forest Isle</h2>
+              <p>Ruled by Qwen <span class="hud-tag">Wood-rich</span></p>
+            </div>
+          </header>
+          <div class="hud-resources" aria-label="Qwen's resources">
+            <div class="hud-res res-food">
+              <span class="res-icon" aria-hidden="true"><svg class="icon"><use href="#i-food"></use></svg></span>
+              <span class="hud-res-text"><small>Food</small><span class="res-number"><strong id="qwenFood">12</strong><em class="res-delta" id="qwenFoodDelta"></em></span></span>
+            </div>
+            <div class="hud-res res-wood">
+              <span class="res-icon" aria-hidden="true"><svg class="icon"><use href="#i-wood"></use></svg></span>
+              <span class="hud-res-text"><small>Wood</small><span class="res-number"><strong id="qwenWood">12</strong><em class="res-delta" id="qwenWoodDelta"></em></span></span>
+            </div>
+            <div class="hud-res res-stone">
+              <span class="res-icon" aria-hidden="true"><svg class="icon"><use href="#i-stone"></use></svg></span>
+              <span class="hud-res-text"><small>Stone</small><span class="res-number"><strong id="qwenStone">4</strong><em class="res-delta" id="qwenStoneDelta"></em></span></span>
+            </div>
+          </div>
+          <div class="hud-stats">
+            <span class="hud-pop"><svg class="icon" aria-hidden="true"><use href="#i-people"></use></svg><strong id="qwenPop">8</strong> of <span id="qwenPopCap">10</span> homes</span>
+            <span class="hud-needs">Needs each turn: <strong id="qwenNeeds">8 food · 4 wood</strong></span>
+            <span class="score-chip">Score <strong id="qwenScore">120</strong></span>
+          </div>
+          <div class="hud-buildings" id="qwenBuildings" aria-label="Qwen's buildings and workers">
+            <span class="bld-chip" data-b="farm"><svg class="icon" aria-hidden="true"><use href="#i-farm"></use></svg><span><b>Farm ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
+            <span class="bld-chip" data-b="lumber"><svg class="icon" aria-hidden="true"><use href="#i-lumber"></use></svg><span><b>Lumber camp ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
+            <span class="bld-chip" data-b="quarry" data-empty="true"><svg class="icon" aria-hidden="true"><use href="#i-quarry"></use></svg><span><b>Quarry ×<span data-b-count>0</span></b><em><span data-b-workers>0</span>/<span data-b-slots>0</span> workers</em></span></span>
+          </div>
+          <p class="hud-foot" id="qwenFoot">Waiting for the first turn.</p>
+        </article>
+
+        <!-- DOLPHIN HUD -->
+        <article class="hud-island island-dolphin" id="hudDolphin" aria-labelledby="hudDolphinName">
+          <header class="hud-island-head">
+            <span class="avatar avatar-sm avatar-dolphin" aria-hidden="true">D</span>
+            <div class="hud-island-title">
+              <h2 id="hudDolphinName">Dolphin's Stonehaven</h2>
+              <p>Ruled by Dolphin <span class="hud-tag">Stone-rich</span></p>
+            </div>
+          </header>
+          <div class="hud-resources" aria-label="Dolphin's resources">
+            <div class="hud-res res-food">
+              <span class="res-icon" aria-hidden="true"><svg class="icon"><use href="#i-food"></use></svg></span>
+              <span class="hud-res-text"><small>Food</small><span class="res-number"><strong id="dolphinFood">12</strong><em class="res-delta" id="dolphinFoodDelta"></em></span></span>
+            </div>
+            <div class="hud-res res-wood">
+              <span class="res-icon" aria-hidden="true"><svg class="icon"><use href="#i-wood"></use></svg></span>
+              <span class="hud-res-text"><small>Wood</small><span class="res-number"><strong id="dolphinWood">5</strong><em class="res-delta" id="dolphinWoodDelta"></em></span></span>
+            </div>
+            <div class="hud-res res-stone">
+              <span class="res-icon" aria-hidden="true"><svg class="icon"><use href="#i-stone"></use></svg></span>
+              <span class="hud-res-text"><small>Stone</small><span class="res-number"><strong id="dolphinStone">16</strong><em class="res-delta" id="dolphinStoneDelta"></em></span></span>
+            </div>
+          </div>
+          <div class="hud-stats">
+            <span class="hud-pop"><svg class="icon" aria-hidden="true"><use href="#i-people"></use></svg><strong id="dolphinPop">8</strong> of <span id="dolphinPopCap">10</span> homes</span>
+            <span class="hud-needs">Needs each turn: <strong id="dolphinNeeds">8 food · 4 wood</strong></span>
+            <span class="score-chip">Score <strong id="dolphinScore">125</strong></span>
+          </div>
+          <div class="hud-buildings" id="dolphinBuildings" aria-label="Dolphin's buildings and workers">
+            <span class="bld-chip" data-b="farm"><svg class="icon" aria-hidden="true"><use href="#i-farm"></use></svg><span><b>Farm ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
+            <span class="bld-chip" data-b="lumber" data-empty="true"><svg class="icon" aria-hidden="true"><use href="#i-lumber"></use></svg><span><b>Lumber camp ×<span data-b-count>0</span></b><em><span data-b-workers>0</span>/<span data-b-slots>0</span> workers</em></span></span>
+            <span class="bld-chip" data-b="quarry"><svg class="icon" aria-hidden="true"><use href="#i-quarry"></use></svg><span><b>Quarry ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
+          </div>
+          <p class="hud-foot" id="dolphinFoot">Waiting for the first turn.</p>
+        </article>
+      </section>
+    </section>
+
+    <aside class="side-col" aria-label="Thinking, trade and Chronicle">
+      <section class="think-panel" aria-labelledby="thinkTitle">
+        <header class="think-head">
+          <div class="think-title">
+            <p class="eyebrow">Inside their heads</p>
+            <h2 id="thinkTitle">Live thinking</h2>
+          </div>
+          <div class="think-tabs" role="tablist" aria-label="Choose a ruler's thinking log">
+            <button type="button" role="tab" id="thinkTabQwen" class="think-tab tab-qwen is-active" data-think-tab="qwen" aria-selected="true" aria-controls="thinkFeed">
+              <span class="avatar avatar-xs avatar-qwen" aria-hidden="true">Q</span><span>Qwen</span><i class="think-live" aria-hidden="true"></i>
+            </button>
+            <button type="button" role="tab" id="thinkTabDolphin" class="think-tab tab-dolphin" data-think-tab="dolphin" aria-selected="false" aria-controls="thinkFeed">
+              <span class="avatar avatar-xs avatar-dolphin" aria-hidden="true">D</span><span>Dolphin</span><i class="think-live" aria-hidden="true"></i>
+            </button>
+          </div>
+        </header>
+        <div class="think-feed" id="thinkFeed" role="tabpanel" aria-labelledby="thinkTabQwen" tabindex="0"></div>
+        <footer class="think-foot" id="thinkFoot">Words appear live from the model as it answers.</footer>
+      </section>
+
+      <div class="trade-strip" id="tradeState" data-state="idle" aria-live="polite">
+        <span class="trade-symbol" aria-hidden="true"><svg class="icon"><use href="#i-trade"></use></svg></span>
+        <div class="trade-copy">
+          <span class="eyebrow" id="tradeKicker">Across the strait</span>
+          <p id="tradeText">No offers yet</p>
+        </div>
+      </div>
+
+      <section class="chronicle" aria-label="Turn log">
+        <header class="chron-head">
+          <div>
+            <p class="eyebrow">The Chronicle</p>
+            <h2>Words &amp; deeds</h2>
+          </div>
+          <span class="log-count" id="logCount">0 entries</span>
+        </header>
+        <div class="chron-feed" id="log" role="log" aria-live="polite" aria-label="Turn log"></div>
+        <footer class="chron-foot" aria-hidden="true">
+          <span class="legend"><i class="dot dot-qwen"></i>Qwen</span>
+          <span class="legend"><i class="dot dot-dolphin"></i>Dolphin</span>
+          <span class="legend"><i class="dot dot-event"></i>Event</span>
+          <span class="legend"><i class="dot dot-deal"></i>Deal</span>
+        </footer>
+      </section>
+    </aside>
+  </main>
+
+  <!-- MODELS DIALOG -->
+  <dialog id="modelsDialog" class="dialog" aria-labelledby="modelsTitle">
+    <form id="modelsForm" class="dialog-card models-card" novalidate>
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">Local models</p>
+          <h2 id="modelsTitle">Who rules the islands?</h2>
+        </div>
+        <button type="button" class="icon-btn" id="modelsCloseBtn" aria-label="Close model settings">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+
+      <div class="ollama-status" id="ollamaStatus" role="status"></div>
+
+      <fieldset class="mode-picker">
+        <legend class="field-label">Who makes the decisions?</legend>
+        <label class="mode-option">
+          <input type="radio" name="controlMode" id="modeAI" value="ai">
+          <span class="mode-card"><strong>Local AI models</strong><small>Qwen and Dolphin think through Ollama on this computer. Their words stream into the thinking panel.</small></span>
+        </label>
+        <label class="mode-option">
+          <input type="radio" name="controlMode" id="modeBot" value="bot">
+          <span class="mode-card"><strong>Built-in bots</strong><small>Simple rules-based players. No Ollama needed.</small></span>
+        </label>
+      </fieldset>
+
+      <div class="model-grid">
+        <label class="field">
+          <span class="field-label">Qwen plays as</span>
+          <select id="qwenModelSelect" class="model-select"></select>
+        </label>
+        <label class="field">
+          <span class="field-label">Dolphin plays as</span>
+          <select id="dolphinModelSelect" class="model-select"></select>
+        </label>
+      </div>
+
+      <p class="model-hint" id="modelHint"></p>
+      <p class="form-error" id="modelsError" role="alert" hidden></p>
+
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-ghost btn-small" id="modelsReconnectBtn">
+          <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>Reconnect Ollama</span>
+        </button>
+        <span class="dialog-actions-right">
+          <button type="button" class="btn btn-ghost btn-small" id="modelsCancelBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-small" id="modelsSaveBtn">Save changes</button>
+        </span>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- RESULT DIALOG -->
+  <dialog id="resultDialog" class="dialog result-dialog" aria-labelledby="resultTitle">
+    <div class="result-card" id="resultContent"></div>
+  </dialog>
+</body>
+</html>

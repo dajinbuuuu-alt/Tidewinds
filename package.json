@@ -1,0 +1,14 @@
+{
+  "name": "tidewinds",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tidewinds: a turn-based survival and trading game between two islands ruled by Qwen and Dolphin.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
