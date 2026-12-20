@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tidewinds · Qwen vs Dolphin</title>
-  <meta name="description" content="Tidewinds: a 3D turn-based survival and trading game between two islands ruled by the local AI models Qwen and Dolphin.">
+  <meta name="description" content="Tidewinds: a 3D real-time survival and trading game between two islands ruled by the local AI models Qwen and Dolphin.">
   <meta name="theme-color" content="#f0e6d3">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/fonts.css">
@@ -67,22 +67,18 @@
     <div class="turn-block" id="turnBlock" aria-live="polite">
       <div class="turn-label">
         <span class="eyebrow">Turn</span>
-        <span class="turn-fraction"><strong id="turnNow">1</strong><span id="turnTotal">/ 12</span></span>
+        <span class="turn-fraction"><strong id="turnNow">1</strong></span>
       </div>
       <div class="turn-status" id="turnStatus">Checking local models…</div>
     </div>
 
     <div class="controls" role="group" aria-label="Game controls">
-      <button id="runBtn" class="btn btn-primary" type="button" disabled>
-        <svg class="icon" aria-hidden="true"><use id="runIcon" href="#i-play"></use></svg>
-        <span id="runLabel">Run 1 Turn</span>
+      <button id="runBtn" class="btn btn-primary" type="button" aria-pressed="true" title="Pause or resume the game" disabled>
+        <svg class="icon" aria-hidden="true"><use id="runIcon" href="#i-pause"></use></svg>
+        <span id="runLabel">Pause</span>
       </button>
-      <button id="autoBtn" class="btn btn-secondary" type="button" aria-pressed="false" disabled>
-        <svg class="icon" aria-hidden="true"><use id="autoIcon" href="#i-forward"></use></svg>
-        <span id="autoLabel">Auto Run</span>
-      </button>
-      <label class="speed-wrap">
-        <span class="sr-only">Auto-run speed</span>
+      <label class="speed-wrap" title="Pause between turns">
+        <span class="sr-only">Turn speed</span>
         <select id="speedSelect" class="speed-select">
           <option value="2200">Relaxed</option>
           <option value="900">Quick</option>
@@ -110,7 +106,7 @@
           <span class="tide-icon" id="tideIcon" aria-hidden="true"><svg class="icon"><use href="#i-wave"></use></svg></span>
           <div class="tide-copy">
             <div class="tide-meta"><span class="tide-label">Tide report</span><span class="tide-sep" aria-hidden="true">·</span><span class="tide-turn" id="tideTurn">Before turn 1</span></div>
-            <p id="tideText">The islands are quiet. Press Run 1 Turn to begin.</p>
+            <p id="tideText">The islands are quiet. The first turn starts on its own.</p>
           </div>
         </div>
 

@@ -50,6 +50,9 @@ test('parseModelJson handles clean, fenced and noisy JSON, and rejects garbage',
   assert.deepEqual(parseModelJson('Here is my plan: {"build":"farm","say":"Grow"} thanks.'), { build: 'farm', say: 'Grow' });
   // Planning prose with braces, then the real JSON object at the end.
   assert.deepEqual(parseModelJson('I need {food} for my people.\nI will farm.\n{"build":"farm","say":"Grow"}'), { build: 'farm', say: 'Grow' });
+  // Reasoning tags, extra wording and stray braces after the answer must not hide the JSON.
+  assert.deepEqual(parseModelJson('<think>I need stone.</think>\nHere is my plan:\n```json\n{"build":"quarry","say":"Rock on"}\n```\nI hope {this} works.'), { build: 'quarry', say: 'Rock on' });
+  assert.deepEqual(parseModelJson('Reasoning: stone is low.\n{"workers":{"farm":1,"lumber":0,"quarry":1},"say":"Mine it"}\nThat is all }'), { workers: { farm: 1, lumber: 0, quarry: 1 }, say: 'Mine it' });
   assert.throws(() => parseModelJson('not json'), (error) => error instanceof AiError && error.code === 'parse');
   assert.throws(() => parseModelJson('   '), (error) => error instanceof AiError && error.code === 'parse');
 });
@@ -60,7 +63,9 @@ test('prompts are short, include the current state, and ask for the strict forma
   g.turn = 2;
   const qwen = buildQwenPlanPrompt(g);
   const qwenText = qwen.map((m) => m.content).join('\n');
-  assert.ok(qwenText.includes('Turn 3 of 12'));
+  assert.ok(qwenText.includes('Turn 3.'));
+  assert.ok(!/turn 12|12-turn/i.test(qwenText), 'the prompt must not mention an old 12-turn limit');
+  assert.ok(qwenText.includes('no turn limit'));
   assert.ok(qwenText.includes('Forest Isle (Qwen): pop 8/10; food 12, wood 12, stone 4'));
   assert.ok(qwenText.includes('Answer with ONLY one JSON object'));
   assert.ok(qwenText.includes('"workers":{"farm":0,"lumber":0,"quarry":0}'));
@@ -157,6 +162,56 @@ test('requestPlan and requestReply stream the right model, thinking flags and pa
     assert.equal(calls[2].body.think, false, 'The quick accept/reject answer skips slow reasoning');
     assert.equal(calls[2].body.jsonMode, true);
     assert.equal(calls[2].url, '/api/ollama/chat/stream');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('requestPlan reads JSON from the thinking channel when content is empty, and retries an empty reply once', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const retries = [];
+  const script = [
+    // Only a reasoning field carries the answer; message.content is empty.
+    sse([
+      { type: 'thinking', text: 'I weighed it up. Final answer: {"say":"Stone for wood","workers":{"farm":1,"lumber":1,"quarry":1},"build":"none","offer":null}' },
+      { type: 'done' },
+    ]),
+    // First try is completely empty, second try works.
+    sse([{ type: 'done' }]),
+    sse([
+      { type: 'thinking', text: 'Second try. ' },
+      { type: 'content', text: '{"say":"Try again","workers":{"farm":2,"lumber":0,"quarry":2},"build":"none","reply":"accept","offer":null}' },
+      { type: 'done' },
+    ]),
+    // Both tries are empty.
+    sse([{ type: 'done' }]),
+    sse([{ type: 'done' }]),
+  ];
+  globalThis.fetch = async (url, init) => {
+    calls.push(JSON.parse(init.body));
+    return script.shift();
+  };
+  try {
+    const g = createGame();
+    const fromThinking = await requestPlan('qwen', g, { model: 'qwen3-abliterated:8b' });
+    assert.equal(fromThinking.data.say, 'Stone for wood');
+    assert.equal(fromThinking.content, '');
+    assert.match(fromThinking.thinking, /Final answer/);
+    assert.equal(calls.length, 1, 'a reasoning-only answer that holds JSON is usable without a retry');
+
+    const retried = await requestPlan('dolphin', g, { model: 'dolphin3:8b', incomingPlan: { say: 'Hi', offer: null }, onRetry: (attempt) => retries.push(attempt) });
+    assert.equal(retried.data.say, 'Try again');
+    assert.equal(retried.data.reply, 'accept');
+    assert.equal(retried.thinking, 'Second try. ');
+    assert.equal(calls.length, 3, 'the empty first try is followed by exactly one retry');
+    assert.deepEqual(retries, [2]);
+
+    await assert.rejects(
+      requestPlan('dolphin', g, { model: 'dolphin3:8b', incomingPlan: { say: 'Hi', offer: null } }),
+      (error) => error instanceof AiError && error.code === 'empty' && /gave no answer after a retry/.test(error.message),
+    );
+    assert.equal(calls.length, 5, 'an empty reply gets one retry, not endless retries');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -273,15 +328,22 @@ test('full AI turn streams thinking live, applies plans and deals, and keeps eve
   }
 });
 
-test('AI failures fall back to the built-in bot, keep partial words, and do not stop the turn', async () => {
+test('unusable model text is retried once, then the island uses its default move with a clear note', async () => {
   const originalFetch = globalThis.fetch;
   let call = 0;
   globalThis.fetch = async () => {
     call += 1;
     if (call === 1) {
       return sse([
-        { type: 'thinking', text: 'I am not sure how to format this. ' },
+        { type: 'thinking', text: 'First try: I am not sure how to format this. ' },
         { type: 'content', text: 'this is not json' },
+        { type: 'done' },
+      ]);
+    }
+    if (call === 2) {
+      return sse([
+        { type: 'thinking', text: 'Second try: still not JSON. ' },
+        { type: 'content', text: 'still not json' },
         { type: 'done' },
       ]);
     }
@@ -301,25 +363,85 @@ test('AI failures fall back to the built-in bot, keep partial words, and do not 
     });
     assert.equal(g.turn, 1);
     assert.equal(g.status, 'playing');
+    assert.equal(call, 3, 'Qwen gets one retry before Dolphin is called');
     assert.deepEqual(failures, [['qwen', 'parse'], ['dolphin', 'model_missing']]);
     const notes = g.log.filter((e) => e.kind === 'system' && e.tone === 'warn');
     assert.equal(notes.length, 2);
-    assert.ok(notes.every((n) => /Built-in bot stepped in/.test(n.title)));
+    assert.match(notes[0].title, /Qwen gave no answer/);
+    assert.match(notes[0].text, /gave no answer after a retry/);
+    assert.match(notes[0].text, /Forest Isle used its default move \(built-in bot\)/);
+    assert.match(notes[1].title, /Built-in bot stepped in/);
     assert.equal(g.log.filter((e) => e.kind === 'ai' && e.actor === 'qwen').length, 1);
     assert.equal(g.log.filter((e) => e.kind === 'ai' && e.actor === 'dolphin').length, 1);
 
     const qwenPlan = g.thinking.qwen[0];
     assert.equal(qwenPlan.status, 'error');
     assert.equal(qwenPlan.kind, 'native');
-    assert.equal(qwenPlan.thinking, 'I am not sure how to format this. ', 'the raw thinking is kept word for word');
-    assert.equal(qwenPlan.content, 'this is not json');
-    assert.match(qwenPlan.error, /valid JSON/);
+    assert.equal(qwenPlan.thinking, 'Second try: still not JSON. ', 'the retried attempt keeps its words word for word');
+    assert.equal(qwenPlan.content, 'still not json');
+    assert.match(qwenPlan.error, /no usable answer after a retry/);
     assert.match(qwenPlan.botSummary, /^Built-in bot:/);
     const dolphinPlan = g.thinking.dolphin[0];
     assert.equal(dolphinPlan.status, 'error');
     assert.match(dolphinPlan.error, /not installed/);
     assert.match(dolphinPlan.botSummary, /^Built-in bot:/);
 
+    assert.ok(g.islands.qwen.pop > 0 && g.islands.dolphin.pop > 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('an empty reply is retried once, then falls back with a clean note and the turn finishes', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const script = [
+    sse([{ type: 'done' }]),
+    sse([{ type: 'done' }]),
+    sse([
+      { type: 'thinking', text: 'Dolphin: I can spare some stone.' },
+      { type: 'content', text: '{"say":"Stone is fine","workers":{"farm":2,"lumber":0,"quarry":2},"build":"none","reply":"none","offer":null}' },
+      { type: 'done' },
+    ]),
+  ];
+  globalThis.fetch = async (url, init) => {
+    calls.push(JSON.parse(init.body));
+    return script.shift();
+  };
+  const failures = [];
+  try {
+    const g = createGame();
+    await playTurn(g, {
+      mode: 'ai',
+      models: { qwen: 'qwen3-abliterated:8b', dolphin: 'dolphin3:8b' },
+      rng: () => 0.99,
+      onAiError: (error, role) => failures.push([role, error.code]),
+    });
+    assert.equal(g.turn, 1, 'the turn still finishes');
+    assert.equal(g.status, 'playing');
+    assert.equal(calls.length, 3, 'Qwen is called twice for an empty reply, then the default move runs; Dolphin still gets its call');
+    assert.equal(calls[0].model, 'qwen3-abliterated:8b');
+    assert.equal(calls[1].model, 'qwen3-abliterated:8b');
+    assert.equal(calls[2].model, 'dolphin3:8b');
+    assert.deepEqual(failures, [['qwen', 'empty']]);
+
+    const note = g.log.find((e) => e.kind === 'system' && e.tone === 'warn');
+    assert.ok(note, 'the Chronicle gets a short note');
+    assert.match(note.title, /Qwen gave no answer/);
+    assert.match(note.text, /gave no answer after a retry/);
+    assert.match(note.text, /Forest Isle used its default move \(built-in bot\)/);
+    assert.ok(!/empty reply/i.test(note.text), 'the old dead-end wording is gone');
+
+    const qwenPlan = g.thinking.qwen[0];
+    assert.equal(qwenPlan.status, 'error');
+    assert.match(qwenPlan.error, /gave no answer after a retry/);
+    assert.match(qwenPlan.botSummary, /^Built-in bot:/);
+    const dolphinPlan = g.thinking.dolphin[0];
+    assert.equal(dolphinPlan.status, 'done');
+    assert.equal(dolphinPlan.content, '{"say":"Stone is fine","workers":{"farm":2,"lumber":0,"quarry":2},"build":"none","reply":"none","offer":null}');
+    assert.equal(g.log.filter((e) => e.kind === 'ai' && e.actor === 'qwen').length, 1);
+    assert.equal(g.log.filter((e) => e.kind === 'ai' && e.actor === 'dolphin').length, 1);
+    assert.ok(g.log.some((e) => e.kind === 'ledger' && e.actor === 'qwen'));
     assert.ok(g.islands.qwen.pop > 0 && g.islands.dolphin.pop > 0);
   } finally {
     globalThis.fetch = originalFetch;

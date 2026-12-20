@@ -2,7 +2,7 @@
 
 import { requestPlan, requestReply, supportsNativeThinking } from './ai.js';
 
-export const MAX_TURNS = 12;
+export const MAX_BUILDINGS = 14;
 export const ROLES = ['qwen', 'dolphin'];
 export const RESOURCES = ['food', 'wood', 'stone'];
 
@@ -102,7 +102,6 @@ export function createGame() {
   }
   const state = {
     turn: 0,
-    maxTurns: MAX_TURNS,
     status: 'playing',
     winner: null,
     result: null,
@@ -402,15 +401,20 @@ export function forecastIsland(state, id, plan, resourceOverride = null) {
 
   let built = null;
   let buildFailed = null;
+  let buildFailReason = null;
   const requested = plan.build && plan.build !== 'none' ? plan.build : null;
   if (requested && BUILDINGS[requested]) {
     const cost = BUILDINGS[requested].cost;
-    if (canAfford(res, cost)) {
+    if (totalBuildings(buildings) >= MAX_BUILDINGS) {
+      buildFailed = requested;
+      buildFailReason = 'full';
+    } else if (canAfford(res, cost)) {
       for (const r of RESOURCES) res[r] -= cost[r] || 0;
       buildings[requested] += 1;
       built = requested;
     } else {
       buildFailed = requested;
+      buildFailReason = 'cost';
     }
   }
 
@@ -427,9 +431,13 @@ export function forecastIsland(state, id, plan, resourceOverride = null) {
   res.wood = Math.max(0, res.wood - wants.wood);
 
   const deathsFood = deficits.food > 0 ? Math.min(popBefore, Math.ceil(deficits.food / 2)) : 0;
-  const deathsWood = deficits.wood > 0 ? Math.min(popBefore - deathsFood, Math.ceil(deficits.wood / 3)) : 0;
+  // Cold weakens the island, but it never takes the last villager. Only starvation can empty an island.
+  let deathsWood = deficits.wood > 0 ? Math.ceil(deficits.wood / 3) : 0;
+  if (deathsFood < popBefore) deathsWood = Math.min(deathsWood, Math.max(0, popBefore - deathsFood - 1));
+  else deathsWood = 0;
   const deaths = { food: deathsFood, wood: deathsWood, total: deathsFood + deathsWood };
   let popAfter = popBefore - deaths.total;
+  const starving = popBefore > 0 && popAfter === 0 && deathsFood > 0;
 
   const popCapAfter = BASE_HOMES + buildings.farm * FARMS_HOMES;
   const grew = deaths.total === 0 && popAfter > 0 && popAfter < popCapAfter && res.food >= GROWTH_FOOD;
@@ -439,6 +447,7 @@ export function forecastIsland(state, id, plan, resourceOverride = null) {
     islandId: id,
     built,
     buildFailed,
+    buildFailReason,
     buildings,
     caps,
     workers,
@@ -447,6 +456,7 @@ export function forecastIsland(state, id, plan, resourceOverride = null) {
     wants,
     deficits,
     deaths,
+    starving,
     grew,
     popBefore,
     popAfter,
@@ -525,7 +535,8 @@ function planValue(f) {
 function chooseBotAction(state, id) {
   const island = state.islands[id];
   const pop = island.pop;
-  const builds = ['none', ...BUILDING_KEYS.filter((key) => canAfford(island.resources, BUILDINGS[key].cost))];
+  const room = totalBuildings(island.buildings) < MAX_BUILDINGS;
+  const builds = ['none', ...(room ? BUILDING_KEYS.filter((key) => canAfford(island.resources, BUILDINGS[key].cost)) : [])];
   let best = null;
   for (const build of builds) {
     const caps = plannedCapsFor(island, build);
@@ -563,6 +574,7 @@ function createBotOffer(state, id, forecast) {
 
   let want = null;
   let wantAmt = 1;
+  let calmSwap = false;
   if (end.food < 3) {
     want = 'food';
     wantAmt = Math.min(4, Math.max(1, 4 - end.food));
@@ -582,12 +594,19 @@ function createBotOffer(state, id, forecast) {
     want = 'wood';
     wantAmt = 2;
   }
-  if (!want) return null;
+  const partner = state.islands[other(id)];
+  if (!want) {
+    // When stores are healthy, still look for a small fair swap so trade keeps going all game.
+    const swaps = RESOURCES.filter((r) => partner.resources[r] >= 5 && RESOURCES.some((g) => g !== r && spare[g] >= 2));
+    if (!swaps.length) return null;
+    want = pick(swaps, state.turn + (id === 'qwen' ? 0 : 3));
+    wantAmt = 2;
+    calmSwap = true;
+  }
 
   const givers = RESOURCES.filter((r) => r !== want && spare[r] >= 1).sort((a, b) => spare[b] * UNIT_VALUE[b] - spare[a] * UNIT_VALUE[a]);
   if (!givers.length) return null;
   // Do not ask for something the other island does not hold right now.
-  const partner = state.islands[other(id)];
   if (partner.resources[want] < 1) return null;
   const give = givers[0];
   const budgetWant = Math.max(1, Math.floor((spare[give] * UNIT_VALUE[give]) / UNIT_VALUE[want]));
@@ -596,7 +615,13 @@ function createBotOffer(state, id, forecast) {
   giveAmount = Math.max(1, Math.min(spare[give], giveAmount, 10));
   // If rounding left one side short, trim the request to keep the offer fair.
   wantAmount = Math.max(1, Math.min(wantAmount, Math.floor((giveAmount * UNIT_VALUE[give]) / UNIT_VALUE[want])));
-  const offer = { give, giveAmount, want, wantAmount, message: offerMessage(want, giveAmount, give, wantAmount) };
+  const offer = {
+    give,
+    giveAmount,
+    want,
+    wantAmount,
+    message: calmSwap ? `Fair swap? ${giveAmount} ${give} for ${wantAmount} ${want}.` : offerMessage(want, giveAmount, give, wantAmount),
+  };
   // Do not repeat an offer that was already turned down; say something new or stay quiet.
   if (state.declinedOffers[id] === offerKey(offer)) return null;
   return offer;
@@ -664,12 +689,16 @@ function logCleanup(state, ruler, issues) {
 
 function handleAiFailure(state, role, error, opts) {
   const ruler = ISLANDS[role].ruler;
+  const island = ISLANDS[role].island;
   const reason = cleanText(error?.message || 'Unknown model error.', 130);
+  const noAnswer = error?.code === 'empty' || error?.code === 'parse';
   addLog(state, {
     kind: 'system',
     tone: 'warn',
-    title: 'Built-in bot stepped in',
-    text: `${ruler} could not answer with the local model: ${reason} The built-in bot took this move.`,
+    title: noAnswer ? `${ruler} gave no answer` : 'Built-in bot stepped in',
+    text: noAnswer
+      ? `${ruler}'s local model gave no answer after a retry. ${island} used its default move (built-in bot).`
+      : `${ruler} could not answer with the local model: ${reason} The built-in bot took this move.`,
   });
   if (typeof opts.onAiError === 'function') opts.onAiError(error, role);
 }
@@ -737,6 +766,7 @@ function applyIslandTurn(state, id, plan) {
   island.lastReport = {
     built: f.built,
     buildFailed: f.buildFailed,
+    buildFailReason: f.buildFailReason,
     workers: f.workers,
     caps: f.caps,
     foragers: f.foragers,
@@ -744,6 +774,7 @@ function applyIslandTurn(state, id, plan) {
     wants: f.wants,
     deficits: f.deficits,
     deaths: f.deaths,
+    starving: f.starving,
     grew: f.grew,
     popBefore: f.popBefore,
     popAfter: f.popAfter,
@@ -759,6 +790,8 @@ function ledgerEntry(state, id, f) {
   const alerts = [];
   if (f.built) {
     lines.push(`Built a ${BUILDINGS[f.built].name.toLowerCase()}.`);
+  } else if (f.buildFailed && f.buildFailReason === 'full') {
+    lines.push(`No room left for a ${BUILDINGS[f.buildFailed].name.toLowerCase()} (${MAX_BUILDINGS} buildings is the limit). No building started.`);
   } else if (f.buildFailed) {
     lines.push(`Could not afford a ${BUILDINGS[f.buildFailed].name.toLowerCase()} (needs ${costText(BUILDINGS[f.buildFailed].cost)}). No building started.`);
   } else {
@@ -770,6 +803,7 @@ function ledgerEntry(state, id, f) {
 
   if (f.deficits.food > 0) alerts.push(`${f.deficits.food} food short — ${f.deaths.food} villagers starved.`);
   if (f.deficits.wood > 0) alerts.push(`${f.deficits.wood} wood short — ${f.deaths.wood} villagers died of cold.`);
+  if (f.starving) alerts.push(`Famine: everyone on ${def.island} has starved.`);
   if (f.grew) lines.push(`A new villager arrived. Population is now ${f.popAfter}.`);
   lines.push(`Ends with ${f.popAfter} villagers · ${f.resources.food} food · ${f.resources.wood} wood · ${f.resources.stone} stone.`);
 
@@ -783,42 +817,39 @@ function ledgerEntry(state, id, f) {
   };
 }
 
-function finishGame(state, collapsed) {
+function finishGame(state, starved) {
   const a = state.islands.qwen;
   const b = state.islands.dolphin;
   const scores = { qwen: scoreOf(a), dolphin: scoreOf(b) };
   state.scores = scores;
-  let winner = null;
-  let reason = 'score';
-  let title = '';
-  let subtitle = '';
-
-  if (collapsed.length > 0) {
-    reason = 'collapse';
-    if (collapsed.length === 2) {
-      winner = scores.qwen === scores.dolphin ? 'tie' : scores.qwen > scores.dolphin ? 'qwen' : 'dolphin';
-      title = winner === 'tie' ? 'Both islands fall' : `${ISLANDS[winner].ruler} outlasts ${ISLANDS[other(winner)].island}`;
-      subtitle = 'Both islands lost every villager.';
-    } else {
-      const loser = collapsed[0];
-      winner = other(loser);
-      title = `${ISLANDS[winner].ruler} wins as ${ISLANDS[loser].island} falls`;
-      subtitle = `${ISLANDS[loser].island} lost all its villagers on turn ${state.turn}.`;
-    }
-  } else if (scores.qwen === scores.dolphin) {
-    winner = 'tie';
-    title = 'The season ends level';
-    subtitle = `Both islands finish with ${scores.qwen} points.`;
+  const victory = starved.length === 1 ? other(starved[0]) : 'tie';
+  const details = starved.map((id) => {
+    const report = state.islands[id].lastReport;
+    return {
+      id,
+      ruler: ISLANDS[id].ruler,
+      island: ISLANDS[id].island,
+      popBefore: report?.popBefore ?? 0,
+      starved: report?.deaths?.food ?? 0,
+      foodShort: report?.deficits?.food ?? 0,
+    };
+  });
+  let title;
+  let subtitle;
+  if (details.length === 2) {
+    title = `Both islands starve on turn ${state.turn}`;
+    subtitle = 'Forest Isle and Stonehaven both ran out of food on turn ' + state.turn + '. No villagers are left.';
   } else {
-    winner = scores.qwen > scores.dolphin ? 'qwen' : 'dolphin';
-    title = `${ISLANDS[winner].ruler} wins the season`;
-    subtitle = `${scores[winner]} points to ${scores[other(winner)]} after ${state.turn} turns.`;
+    const loser = details[0];
+    title = `${ISLANDS[victory].ruler} wins as ${loser.island} starves`;
+    subtitle = `${loser.island} ran out of food on turn ${state.turn}. All ${loser.popBefore} ${loser.popBefore === 1 ? 'villager' : 'villagers'} starved.`;
   }
 
   state.status = 'ended';
-  state.winner = winner;
-  state.result = { winner, reason, scores, title, subtitle, collapsed: [...collapsed] };
-  addLog(state, { kind: 'system', turn: state.turn, tone: 'final', title: 'Season complete', text: `${title}. ${subtitle}` });
+  state.winner = victory;
+  state.result = { winner: victory, reason: 'starvation', scores, title, subtitle, collapsed: [...starved], starved: details, turn: state.turn };
+  const logTitle = details.length === 1 ? `${details[0].island} starves on turn ${state.turn}` : `Both islands starve on turn ${state.turn}`;
+  addLog(state, { kind: 'system', turn: state.turn, tone: 'final', title: logTitle, text: `${title}. ${subtitle}` });
 }
 
 // Play one full turn.
@@ -900,6 +931,11 @@ export async function playTurn(state, opts = {}) {
       const result = await requestPlan('qwen', state, {
         model: models.qwen,
         onDelta: (delta) => appendDelta(item, delta),
+        onRetry: () => {
+          item.thinking = '';
+          item.content = '';
+          notify('delta', item);
+        },
       });
       markModelDone(item, result);
       const cleaned = sanitizePlan(result.data, 'qwen');
@@ -928,6 +964,11 @@ export async function playTurn(state, opts = {}) {
         model: models.dolphin,
         incomingPlan: qPlan,
         onDelta: (delta) => appendDelta(item, delta),
+        onRetry: () => {
+          item.thinking = '';
+          item.content = '';
+          notify('delta', item);
+        },
       });
       markModelDone(item, result);
       const cleaned = sanitizePlan(result.data, 'dolphin', qPlan.offer);
@@ -962,6 +1003,11 @@ export async function playTurn(state, opts = {}) {
         const result = await requestReply(state, dPlan.offer, dPlan.say, {
           model: models.qwen,
           onDelta: (delta) => appendDelta(item, delta),
+          onRetry: () => {
+            item.thinking = '';
+            item.content = '';
+            notify('delta', item);
+          },
         });
         markModelDone(item, result);
         const cleaned = sanitizeReply(result.data);
@@ -1000,9 +1046,8 @@ export async function playTurn(state, opts = {}) {
   state.turn = turn;
   refreshScores(state);
 
-  const collapsed = ROLES.filter((id) => state.islands[id].pop <= 0);
-  if (collapsed.length > 0) finishGame(state, collapsed);
-  else if (state.turn >= state.maxTurns) finishGame(state, []);
+  const starved = ROLES.filter((id) => state.islands[id].pop <= 0);
+  if (starved.length > 0) finishGame(state, starved);
   else progress();
   return state;
 }

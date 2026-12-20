@@ -56,7 +56,7 @@ function sleep(ms) {
 
 function cacheEls() {
   const ids = [
-    'alertBar', 'turnBlock', 'turnNow', 'turnTotal', 'turnStatus', 'runBtn', 'runLabel', 'runIcon', 'autoBtn', 'autoLabel', 'autoIcon',
+    'alertBar', 'turnBlock', 'turnNow', 'turnStatus', 'runBtn', 'runLabel', 'runIcon',
     'speedSelect', 'modelsBtn', 'modelDot', 'newBtn', 'tideReport', 'tideTurn', 'tideIcon', 'tideText', 'tradeState', 'tradeKicker', 'tradeText',
     'log', 'logCount', 'modelsDialog', 'modelsForm', 'modelsCloseBtn', 'modelsCancelBtn', 'modelsSaveBtn', 'modelsReconnectBtn', 'ollamaStatus',
     'modeAI', 'modeBot', 'qwenModelSelect', 'dolphinModelSelect', 'modelsError', 'modelHint', 'resultDialog', 'resultContent',
@@ -117,32 +117,30 @@ function fitLayout() {
 function renderControls() {
   const game = app.game;
   const playing = game.status === 'playing';
-  els.runBtn.disabled = !app.ready || app.running || app.auto || !playing;
-  els.autoBtn.disabled = !app.ready || !playing || (app.running && !app.auto);
-  els.autoBtn.classList.toggle('is-active', app.auto);
-  els.autoBtn.setAttribute('aria-pressed', String(app.auto));
-  els.autoLabel.textContent = app.auto ? 'Pause Auto' : 'Auto Run';
-  els.autoIcon.setAttribute('href', app.auto ? '#i-pause' : '#i-forward');
-  els.runLabel.textContent = app.running && !app.auto ? 'Running…' : !playing ? 'Season Over' : 'Run 1 Turn';
-  els.runIcon.setAttribute('href', '#i-play');
+  els.runBtn.disabled = !app.ready || !playing;
+  els.runBtn.classList.toggle('is-active', app.auto);
+  els.runBtn.setAttribute('aria-pressed', String(app.auto));
+  els.runLabel.textContent = !playing ? 'Game Over' : app.auto ? 'Pause' : 'Resume';
+  els.runIcon.setAttribute('href', app.auto ? '#i-pause' : '#i-play');
+  els.speedSelect.disabled = !app.ready || !playing;
   els.modelsBtn.disabled = app.running || !app.ready;
   els.newBtn.disabled = app.running;
 
-  els.turnNow.textContent = String(playing ? Math.min(game.turn + 1, game.maxTurns) : game.turn);
-  els.turnTotal.textContent = `/ ${game.maxTurns}`;
+  els.turnNow.textContent = String(playing ? game.turn + 1 : game.turn);
 
   let status;
   if (!app.ready) status = 'Checking local models…';
-  else if (!playing) status = 'Season complete';
+  else if (!playing) status = 'Game over';
   else if (app.thinking) {
     if (app.thinking.actor === 'qwen') status = 'Qwen is thinking…';
     else if (app.thinking.actor === 'dolphin') status = 'Dolphin is thinking…';
     else status = 'Resolving the turn…';
   } else if (app.running) status = 'Resolving the turn…';
-  else if (app.auto) status = 'Next turn coming up…';
-  else status = `${app.mode === 'ai' ? 'Local AI' : 'Built-in bots'} · Ready`;
+  else if (!app.auto) status = 'Paused';
+  else if (game.turn === 0) status = 'Starting the first turn…';
+  else status = 'Next turn coming up…';
   els.turnStatus.textContent = status;
-  els.turnBlock.classList.toggle('is-busy', app.running || (app.auto && playing));
+  els.turnBlock.classList.toggle('is-busy', playing && (app.running || app.auto));
 
   const dot = els.modelDot;
   dot.className = 'model-dot';
@@ -228,7 +226,7 @@ function renderTideReport() {
     els.tideReport.dataset.tone = 'calm';
     els.tideTurn.textContent = 'Before turn 1';
     els.tideIcon.innerHTML = icon('wave');
-    els.tideText.textContent = 'The islands are quiet. Press Run 1 Turn to begin.';
+    els.tideText.textContent = 'The islands are quiet. The first turn starts on its own.';
     return;
   }
   els.tideReport.dataset.tone = event.tone || 'calm';
@@ -254,6 +252,9 @@ function footNote(report) {
   if (!report) return { html: 'Waiting for the first turn.', tone: '' };
   const builtName = report.built ? BUILDINGS[report.built].name.toLowerCase() : null;
   const failedName = report.buildFailed ? BUILDINGS[report.buildFailed].name.toLowerCase() : null;
+  if (report.starving || report.popAfter === 0) {
+    return { html: `${icon('alert')} Famine · all ${plural(report.popBefore, 'villager')} starved.`, tone: 'bad' };
+  }
   if (report.deaths.total > 0) {
     const cause = report.deficits.food > 0 && report.deficits.wood > 0 ? 'hunger and cold' : report.deficits.food > 0 ? 'hunger' : 'cold';
     return { html: `${icon('alert')} Lost ${plural(report.deaths.total, 'villager')} to ${cause}.`, tone: 'bad' };
@@ -261,6 +262,7 @@ function footNote(report) {
   if (report.grew && builtName) return { html: `${icon('build')} Built a ${builtName} · a villager arrived.`, tone: 'good' };
   if (report.grew) return { html: `${icon('people')} A new villager arrived.`, tone: 'good' };
   if (builtName) return { html: `${icon('build')} Built a ${builtName}.`, tone: 'good' };
+  if (failedName && report.buildFailReason === 'full') return { html: `${icon('alert')} No room for a new ${failedName}.`, tone: 'bad' };
   if (failedName) return { html: `${icon('alert')} Could not afford a ${failedName}.`, tone: 'bad' };
   return { html: 'No new building this turn.', tone: '' };
 }
@@ -351,7 +353,7 @@ function thinkEmptyHtml(actor) {
   return `<div class="think-empty">
     <span class="think-empty-icon" aria-hidden="true">${icon('think')}</span>
     <strong>No words from ${esc(ruler)} yet</strong>
-    <p>Press <b>Run 1 Turn</b> and ${esc(ruler)}'s thinking will appear here word for word while the turn runs.</p>
+    <p>The game starts on its own. ${esc(ruler)}'s thinking will appear here word for word while the turn runs.</p>
     ${otherCount ? `<p class="think-empty-hint">There are words from ${esc(ISLANDS[otherRole].ruler)} in the other tab.</p>` : ''}
   </div>`;
 }
@@ -512,7 +514,7 @@ function emptyLogHtml() {
       <circle cx="60" cy="60" r="4.5" fill="#fff9ef" stroke="#182b3a" stroke-width="2"/>
     </svg>
     <h3>No words yet</h3>
-    <p>Press <strong>Run 1 Turn</strong> and the Chronicle will fill with events, plans, trade talk and results.</p>
+    <p>The game starts on its own. The Chronicle will fill with events, plans, trade talk and results.</p>
   </div>`;
 }
 
@@ -685,6 +687,9 @@ async function detectOllama({ autoSwitch = true } = {}) {
 }
 
 function handleAiError(error, role) {
+  // Empty or unusable answers are retried, then covered by the default move and a Chronicle note.
+  // They are not a dead end, so no warning banner is needed.
+  if (error?.code === 'empty' || error?.code === 'parse') return;
   app.lastAiError = { message: error?.message || 'Unknown model error.', code: error?.code || 'error' };
   if (error?.code === 'offline') {
     app.ollama = { checked: true, running: false, installed: [], error: error.message };
@@ -757,6 +762,12 @@ function populateModelsForm() {
 
 function openModelsDialog() {
   if (app.running) return;
+  // Pause between turns so the game does not start a new turn behind the dialog.
+  if (app.auto) {
+    app.auto = false;
+    autoRunId += 1;
+    renderControls();
+  }
   els.modelsError.hidden = true;
   els.modelsError.textContent = '';
   populateModelsForm();
@@ -828,10 +839,12 @@ function showResult() {
   const result = app.game.result;
   if (!result) return;
   const tie = result.winner === 'tie';
-  const footnote = result.reason === 'collapse' ? 'An island with zero villagers loses at once.' : 'Score = 10 per villager + all supplies + 6 per building.';
+  const footnote = result.reason === 'starvation'
+    ? 'The game ends only when an island loses all its villagers to starvation. Score = 10 per villager + all supplies + 6 per building.'
+    : 'Score = 10 per villager + all supplies + 6 per building.';
   els.resultContent.innerHTML = `
     <div class="result-crest" aria-hidden="true">${icon(tie ? 'wave' : 'crown')}</div>
-    <p class="eyebrow">Season complete</p>
+    <p class="eyebrow">Game over</p>
     <h2 id="resultTitle">${esc(result.title)}</h2>
     <p class="result-lead">${esc(result.subtitle)}</p>
     <div class="result-scores">${resultIslandHtml('qwen', result)}${resultIslandHtml('dolphin', result)}</div>
@@ -857,6 +870,7 @@ function newGame() {
   app.game = createGame();
   if (app.mode === 'ai' && (!app.ollama.running || !app.models.qwen || !app.models.dolphin)) app.mode = 'bot';
   renderAll({ instantWorld: true });
+  startAuto();
 }
 
 async function runTurnOnce() {
@@ -885,7 +899,7 @@ async function runTurnOnce() {
     });
   } catch (error) {
     console.error('Turn failed:', error);
-    addSystemEntry(app.game, { title: 'The turn hit a snag', text: 'Something interrupted the turn. Press New Game to start again.', tone: 'warn' });
+    addSystemEntry(app.game, { title: 'The turn hit a snag', text: 'Something interrupted the turn. The next turn will try again.', tone: 'warn' });
   }
   app.running = false;
   app.thinking = null;
@@ -897,31 +911,41 @@ async function runTurnOnce() {
   }
 }
 
-async function runSingle() {
-  if (!app.ready || app.running || app.auto || app.game.status !== 'playing') return;
-  await runTurnOnce();
+// The game runs by itself: one turn starts after another, with a short pause between turns.
+function startAuto() {
+  if (!app.ready || app.game.status !== 'playing') return;
+  app.auto = true;
+  const token = ++autoRunId;
+  renderControls();
+  (async () => {
+    while (token === autoRunId && app.auto && app.game.status === 'playing') {
+      if (app.running) {
+        await sleep(100);
+        continue;
+      }
+      await runTurnOnce();
+      if (token !== autoRunId || !app.auto || app.game.status !== 'playing') break;
+      renderControls();
+      const until = Date.now() + app.speed;
+      while (token === autoRunId && app.auto && app.game.status === 'playing' && Date.now() < until) {
+        await sleep(Math.min(80, Math.max(10, until - Date.now())));
+      }
+    }
+    if (token === autoRunId) {
+      app.auto = false;
+      renderControls();
+    }
+  })();
 }
 
-async function toggleAuto() {
+function togglePlay() {
+  if (!app.ready || app.game.status !== 'playing') return;
   if (app.auto) {
     app.auto = false;
     autoRunId += 1;
     renderControls();
-    return;
-  }
-  if (!app.ready || app.running || app.game.status !== 'playing') return;
-  app.auto = true;
-  const token = ++autoRunId;
-  renderControls();
-  while (app.auto && token === autoRunId && app.game.status === 'playing') {
-    await runTurnOnce();
-    if (!app.auto || token !== autoRunId || app.game.status !== 'playing') break;
-    renderControls();
-    await sleep(app.speed);
-  }
-  if (token === autoRunId) {
-    app.auto = false;
-    renderControls();
+  } else {
+    startAuto();
   }
 }
 
@@ -979,8 +1003,7 @@ function handleTabKeydown(event) {
 }
 
 function bindEvents() {
-  els.runBtn.addEventListener('click', runSingle);
-  els.autoBtn.addEventListener('click', toggleAuto);
+  els.runBtn.addEventListener('click', togglePlay);
   els.speedSelect.addEventListener('change', () => {
     app.speed = Number(els.speedSelect.value) || 2200;
   });
@@ -1029,6 +1052,7 @@ async function init() {
   bindEvents();
   renderAll();
   await detectOllama({ autoSwitch: true });
+  startAuto();
 }
 
 init();

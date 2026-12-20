@@ -34,6 +34,18 @@ async function startMockOllama() {
             res.end(JSON.stringify({ error: 'stream broke' }) + '\n');
             return;
           }
+          if (parsed.model === 'reasoning-only:1b') {
+            res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+            res.write(JSON.stringify({ model: parsed.model, message: { role: 'assistant', content: '', reasoning: 'Reasoning step. ' }, done: false }) + '\n');
+            res.write(JSON.stringify({ model: parsed.model, message: { role: 'assistant', content: '', reasoning_content: 'More reasoning.' }, done: false }) + '\n');
+            res.end(JSON.stringify({ model: parsed.model, done: true }) + '\n');
+            return;
+          }
+          if (parsed.model === 'empty-stream:1b') {
+            res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+            res.end(JSON.stringify({ model: parsed.model, done: true }) + '\n');
+            return;
+          }
           res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
           res.write(JSON.stringify({ model: parsed.model, message: { role: 'assistant', content: '', thinking: 'Step one. ' }, done: false }) + '\n');
           res.write(JSON.stringify({ model: parsed.model, message: { role: 'assistant', content: '', thinking: 'Step two.' }, done: false }) + '\n');
@@ -42,6 +54,7 @@ async function startMockOllama() {
           return;
         }
         if (parsed.model === 'empty:1b') return send(200, { message: { role: 'assistant', content: '' } });
+        if (parsed.model === 'reasoning:1b') return send(200, { message: { role: 'assistant', content: '', thinking: 'I think {"say":"from thinking"}' } });
         if (parsed.model === 'broken:1b') return send(500, { error: 'boom' });
         return send(200, { model: parsed.model, message: { role: 'assistant', content: '{"say":"hello","workers":{"farm":2,"lumber":2,"quarry":0},"build":"none","offer":null}' } });
       }
@@ -93,6 +106,12 @@ test('server proxies Ollama tags, chat and model errors', async (t) => {
   const empty = await (await fetch(`${base}/api/ollama/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'empty:1b', messages: [{ role: 'user', content: 'Go' }] }) })).json();
   assert.equal(empty.ok, false);
   assert.equal(empty.code, 'empty');
+  assert.equal(empty.error, 'The model gave no answer.');
+
+  // A model that puts its words only in the reasoning field is not an empty reply.
+  const reasoningChat = await (await fetch(`${base}/api/ollama/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'reasoning:1b', messages: [{ role: 'user', content: 'Go' }] }) })).json();
+  assert.equal(reasoningChat.ok, true);
+  assert.match(reasoningChat.content, /from thinking/);
 
   const broken = await (await fetch(`${base}/api/ollama/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: 'broken:1b', messages: [{ role: 'user', content: 'Go' }] }) })).json();
   assert.equal(broken.ok, false);
@@ -131,6 +150,27 @@ test('server proxies Ollama tags, chat and model errors', async (t) => {
   assert.equal('think' in rawCall, false);
   assert.equal(rawCall.options.num_ctx, 4096);
   assert.equal(rawCall.options.num_predict, 420);
+
+  // Reasoning fields other than message.thinking are forwarded as thinking, and a reasoning-only
+  // stream is not treated as an empty reply by the server.
+  const reasoningRes = await fetch(`${base}/api/ollama/chat/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'reasoning-only:1b', jsonMode: false, messages: [{ role: 'user', content: 'Go' }] }),
+  });
+  const reasoningBody = await reasoningRes.text();
+  assert.ok(reasoningBody.includes('"type":"thinking","text":"Reasoning step. "'));
+  assert.ok(reasoningBody.includes('"type":"thinking","text":"More reasoning."'));
+  assert.ok(!reasoningBody.includes('"type":"error"'));
+
+  const emptyStreamRes = await fetch(`${base}/api/ollama/chat/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'empty-stream:1b', messages: [{ role: 'user', content: 'Go' }] }),
+  });
+  const emptyStreamBody = await emptyStreamRes.text();
+  assert.ok(emptyStreamBody.includes('"type":"error","code":"empty","error":"The model gave no answer."'));
+  assert.ok(!emptyStreamBody.includes('returned an empty reply'));
 
   const streamErr = await fetch(`${base}/api/ollama/chat/stream`, {
     method: 'POST',

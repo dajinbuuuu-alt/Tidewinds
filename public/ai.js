@@ -63,33 +63,54 @@ export function supportsNativeThinking(model) {
   return /qwen3|deepseek-r1|qwq|magistral/i.test(String(model || ''));
 }
 
-export function parseModelJson(text) {
-  if (typeof text !== 'string' || !text.trim()) throw new AiError('The model returned an empty reply.', 'parse');
-  const trimmed = text.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidates = [trimmed];
-  if (fenced) candidates.push(fenced[1].trim());
-  for (const candidate of candidates) {
-    try {
-      return JSON.parse(candidate);
-    } catch {
-      // Try the next shape below.
-    }
-  }
-  // Models without a native thinking channel write a few sentences, then the JSON.
-  // Check each opening brace from the last one backwards so prose with braces is skipped.
-  const source = fenced ? fenced[1].trim() : trimmed;
-  const end = source.lastIndexOf('}');
-  if (end !== -1) {
-    for (let start = source.lastIndexOf('{', end); start !== -1; start = start > 0 ? source.lastIndexOf('{', start - 1) : -1) {
-      try {
-        return JSON.parse(source.slice(start, end + 1));
-      } catch {
-        // Keep moving back to the previous opening brace.
+function scanJsonObjects(source) {
+  const found = [];
+  for (let i = 0; i < source.length; i += 1) {
+    if (source[i] !== '{') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = i; j < source.length; j += 1) {
+      const ch = source[j];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
       }
     }
+    if (end === -1) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(source.slice(i, end + 1));
+    } catch {
+      continue;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      found.push(parsed);
+      i = end;
+    }
   }
-  throw new AiError('The model did not answer in valid JSON.', 'parse');
+  return found;
+}
+
+export function parseModelJson(text) {
+  if (typeof text !== 'string' || !text.trim()) throw new AiError('The model gave no answer.', 'parse');
+  // Models may wrap their JSON in reasoning tags, markdown fences or extra wording.
+  // Scan for complete JSON objects and take the last one, which is the model's answer.
+  const found = scanJsonObjects(text);
+  if (!found.length) throw new AiError('The model did not answer in valid JSON.', 'parse');
+  return found[found.length - 1];
 }
 
 function parseSseEvent(raw) {
@@ -208,7 +229,7 @@ async function streamChat(model, messages, { think, jsonMode = true, onDelta } =
   }
 
   if (fatal) throw fatal;
-  if (!content.trim()) throw new AiError('The model returned an empty reply.', 'empty');
+  if (!content.trim() && !thinking.trim()) throw new AiError('The model gave no answer.', 'empty');
   return { thinking, content };
 }
 
@@ -217,9 +238,10 @@ const RULES = `RULES:
 - Jobs: farm worker makes 2 food (only 1 in a drought); lumber worker makes 3 wood; quarry worker makes 2 stone. Each idle villager forages 1 food.
 - Each building has 2 job slots. Build costs: farm 4 wood + 2 stone (also +2 homes); lumber camp 2 wood + 3 stone; quarry 3 wood + 2 stone. A farm adds 2 homes; each farm adds 2 to the population cap. Base homes are 8.
 - If pop is under the cap, at least 6 food is left after eating, and nobody died, 1 new villager arrives.
-- Missing food or wood kills villagers. Zero villagers loses the game.
+- Missing food or wood kills villagers. Cold never takes the last villager. When food runs out for good, the last villagers starve and the game ends.
+- The game has no turn limit. It runs turn after turn until one island loses all its villagers to starvation.
 - You get one trade offer per turn. Trades happen before building and production, and the other ruler must accept.
-- After turn 12, score = 10 per villager + all food, wood and stone + 6 per building. Highest score wins.`;
+- Score = 10 per villager + all food, wood and stone + 6 per building. It shows how well your island is doing; staying alive wins.`;
 
 const SCHEMA_QWEN = `{"say":"message to Dolphin, max 15 words","workers":{"farm":0,"lumber":0,"quarry":0},"build":"none|farm|lumber|quarry","offer":null}`;
 const SCHEMA_OFFER = `{"give":"food|wood|stone","giveAmount":2,"want":"food|wood|stone","wantAmount":2,"message":"max 12 words"}`;
@@ -250,11 +272,11 @@ export function buildQwenPlanPrompt(state, { reasoning = false } = {}) {
   return [
     {
       role: 'system',
-      content: `You are Qwen, ruler of Forest Isle in Tidewinds, a 12-turn survival and trading game. Dolphin rules Stonehaven. Keep your villagers alive and beat Dolphin's score.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_QWEN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage. Do not assign more workers than open job slots (after your build) or more than your population.`,
+      content: `You are Qwen, ruler of Forest Isle in Tidewinds, a survival and trading game with no turn limit. Dolphin rules Stonehaven. Keep your villagers alive longer than Dolphin; the game ends when an island starves.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_QWEN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage. Do not assign more workers than open job slots (after your build) or more than your population.`,
     },
     {
       role: 'user',
-      content: `Turn ${state.turn + 1} of ${state.maxTurns}. You are Qwen.\nYOUR ISLAND: ${islandLine(state, 'qwen')}\nDOLPHIN'S ISLAND: ${islandLine(state, 'dolphin')}\nTODAY'S EVENT: ${eventLine(state)}\nDecide your workers, build, message, and optional trade offer.`,
+      content: `Turn ${state.turn + 1}. You are Qwen.\nYOUR ISLAND: ${islandLine(state, 'qwen')}\nDOLPHIN'S ISLAND: ${islandLine(state, 'dolphin')}\nTODAY'S EVENT: ${eventLine(state)}\nDecide your workers, build, message, and optional trade offer.`,
     },
   ];
 }
@@ -264,11 +286,11 @@ export function buildDolphinPlanPrompt(state, qwenPlan, { reasoning = false } = 
   return [
     {
       role: 'system',
-      content: `You are Dolphin, ruler of Stonehaven in Tidewinds, a 12-turn survival and trading game. Qwen rules Forest Isle. Keep your villagers alive and beat Qwen's score.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_DOLPHIN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage. Do not assign more workers than open job slots (after your build) or more than your population. "reply" is your answer to Qwen's offer ("none" if Qwen made no offer). "offer" is your own offer: if you reject Qwen's offer, it works as your counteroffer.`,
+      content: `You are Dolphin, ruler of Stonehaven in Tidewinds, a survival and trading game with no turn limit. Qwen rules Forest Isle. Keep your villagers alive longer than Qwen; the game ends when an island starves.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_DOLPHIN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage. Do not assign more workers than open job slots (after your build) or more than your population. "reply" is your answer to Qwen's offer ("none" if Qwen made no offer). "offer" is your own offer: if you reject Qwen's offer, it works as your counteroffer.`,
     },
     {
       role: 'user',
-      content: `Turn ${state.turn + 1} of ${state.maxTurns}. You are Dolphin.\nYOUR ISLAND: ${islandLine(state, 'dolphin')}\nQWEN'S ISLAND: ${islandLine(state, 'qwen')}\nTODAY'S EVENT: ${eventLine(state)}\nQWEN SAYS: "${qwenPlan.say || '...'}"\nQWEN'S OFFER TO YOU: ${offer ? `Qwen ${offerLine(offer)} Set reply to accept or reject.` : 'none. Set reply to none.'}\nDecide your workers, build, reply, message, and optional offer.`,
+      content: `Turn ${state.turn + 1}. You are Dolphin.\nYOUR ISLAND: ${islandLine(state, 'dolphin')}\nQWEN'S ISLAND: ${islandLine(state, 'qwen')}\nTODAY'S EVENT: ${eventLine(state)}\nQWEN SAYS: "${qwenPlan.say || '...'}"\nQWEN'S OFFER TO YOU: ${offer ? `Qwen ${offerLine(offer)} Set reply to accept or reject.` : 'none. Set reply to none.'}\nDecide your workers, build, reply, message, and optional offer.`,
     },
   ];
 }
@@ -281,40 +303,86 @@ export function buildQwenReplyPrompt(state, offer, dolphinSay) {
     },
     {
       role: 'user',
-      content: `Turn ${state.turn + 1} of ${state.maxTurns}.\nYOUR ISLAND NOW: ${islandLine(state, 'qwen')}\nDOLPHIN'S OFFER TO YOU: Dolphin ${offerLine(offer)}\nDOLPHIN SAYS: "${dolphinSay || '...'}"\nReply accept or reject.`,
+      content: `Turn ${state.turn + 1}.\nYOUR ISLAND NOW: ${islandLine(state, 'qwen')}\nDOLPHIN'S OFFER TO YOU: Dolphin ${offerLine(offer)}\nDOLPHIN SAYS: "${dolphinSay || '...'}"\nReply accept or reject.`,
     },
   ];
 }
 
+function parseResultJson(result) {
+  const sources = [result.content, result.thinking].filter((s) => typeof s === 'string' && s.trim());
+  if (!sources.length) throw new AiError('The model gave no answer.', 'empty');
+  let lastError = null;
+  for (const source of sources) {
+    try {
+      return parseModelJson(source);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+// Stream one model answer and read its JSON. If the answer is empty or unusable, try once more.
+async function streamParsedAnswer(model, messages, options) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      const result = await streamChat(model, messages, options);
+      const data = parseResultJson(result);
+      return { data, thinking: result.thinking, content: result.content };
+    } catch (error) {
+      lastError = error;
+      const retryable = error instanceof AiError && (error.code === 'empty' || error.code === 'parse');
+      if (!retryable || attempt === 2) break;
+      if (typeof options.onRetry === 'function') {
+        try {
+          options.onRetry(attempt + 1, error);
+        } catch {
+          // A display problem must never stop the retry.
+        }
+      }
+    }
+  }
+  if (lastError instanceof AiError && lastError.code === 'empty') {
+    throw new AiError('The model gave no answer after a retry.', 'empty');
+  }
+  if (lastError instanceof AiError && lastError.code === 'parse') {
+    throw new AiError('The model wrote no usable answer after a retry.', 'parse');
+  }
+  throw lastError;
+}
+
 // Returns { data, thinking, content, nativeThinking }. thinking/content are the model's exact words.
-export async function requestPlan(role, state, { model, incomingPlan = null, onDelta } = {}) {
+export async function requestPlan(role, state, { model, incomingPlan = null, onDelta, onRetry } = {}) {
   const nativeThinking = supportsNativeThinking(model);
   const messages = role === 'qwen'
     ? buildQwenPlanPrompt(state, { reasoning: !nativeThinking })
     : buildDolphinPlanPrompt(state, incomingPlan, { reasoning: !nativeThinking });
-  const result = await streamChat(model, messages, {
+  const result = await streamParsedAnswer(model, messages, {
     think: nativeThinking ? true : undefined,
     jsonMode: nativeThinking,
     onDelta,
+    onRetry,
   });
   return {
-    data: parseModelJson(result.content),
+    data: result.data,
     thinking: result.thinking,
     content: result.content,
     nativeThinking,
   };
 }
 
-export async function requestReply(state, offer, dolphinSay, { model, onDelta } = {}) {
+export async function requestReply(state, offer, dolphinSay, { model, onDelta, onRetry } = {}) {
   const messages = buildQwenReplyPrompt(state, offer, dolphinSay);
   const native = supportsNativeThinking(model);
-  const result = await streamChat(model, messages, {
+  const result = await streamParsedAnswer(model, messages, {
     think: native ? false : undefined,
     jsonMode: true,
     onDelta,
+    onRetry,
   });
   return {
-    data: parseModelJson(result.content),
+    data: result.data,
     thinking: result.thinking,
     content: result.content,
     nativeThinking: false,

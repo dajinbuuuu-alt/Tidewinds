@@ -102,6 +102,22 @@ function ollamaBody(payload, stream) {
   return body;
 }
 
+// Ollama models put reasoning in message.thinking (Qwen3), and some put it in message.reasoning,
+// message.reasoning_content or a top-level field. Read all of them so no model words are dropped.
+function reasoningOf(message, root) {
+  const candidates = [message?.thinking, message?.reasoning, message?.reasoning_content, root?.thinking, root?.reasoning, root?.reasoning_content];
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.length > 0) return value;
+  }
+  return '';
+}
+
+function contentOf(message, root) {
+  if (typeof message?.content === 'string' && message.content.length > 0) return message.content;
+  if (typeof root?.response === 'string' && root.response.length > 0) return root.response;
+  return '';
+}
+
 function modelError(payload, status, detail) {
   const missing = status === 404 || /not found|try pulling/i.test(detail);
   return {
@@ -163,11 +179,12 @@ export function createAppServer({ ollamaUrl = process.env.OLLAMA_URL || DEFAULT_
       const detail = typeof data?.error === 'string' ? data.error : `HTTP ${response.status}`;
       return modelError(payload, response.status, detail);
     }
-    const content = String(data?.message?.content ?? data?.response ?? '').trim();
-    if (!content) {
-      return { ok: false, code: 'empty', error: 'The model returned an empty reply.' };
+    const content = contentOf(data?.message, data).trim();
+    const thinking = reasoningOf(data?.message, data).trim();
+    if (!content && !thinking) {
+      return { ok: false, code: 'empty', error: 'The model gave no answer.' };
     }
-    return { ok: true, content };
+    return { ok: true, content: content || thinking, thinking };
   }
 
   // Forward Ollama's streamed chat chunks to the browser as Server-Sent Events.
@@ -249,13 +266,13 @@ export function createAppServer({ ollamaUrl = process.env.OLLAMA_URL || DEFAULT_
         sendEvent({ type: 'error', code: 'ollama', error: `Ollama error: ${String(chunk.error).slice(0, 160)}` });
         return;
       }
-      const thinking = chunk?.message?.thinking;
-      const content = chunk?.message?.content;
-      if (typeof thinking === 'string' && thinking.length > 0) {
+      const thinking = reasoningOf(chunk?.message, chunk);
+      const content = contentOf(chunk?.message, chunk);
+      if (thinking.length > 0) {
         sentAny = true;
         sendEvent({ type: 'thinking', text: thinking });
       }
-      if (typeof content === 'string' && content.length > 0) {
+      if (content.length > 0) {
         sentAny = true;
         sendEvent({ type: 'content', text: content });
       }
@@ -282,7 +299,7 @@ export function createAppServer({ ollamaUrl = process.env.OLLAMA_URL || DEFAULT_
         for (const line of buffer.split('\n')) handleLine(line.trim());
       }
       if (!failed && !sentAny) {
-        sendEvent({ type: 'error', code: 'empty', error: 'The model returned an empty reply.' });
+        sendEvent({ type: 'error', code: 'empty', error: 'The model gave no answer.' });
       }
       if (failed) reader.cancel().catch(() => {});
     } catch (err) {
