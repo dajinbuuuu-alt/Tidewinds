@@ -69,15 +69,20 @@ test('prompts are short, include the current state, and ask for the strict forma
   assert.ok(qwenText.includes('Forest Isle (Qwen): pop 8/10; food 12, wood 12, stone 4'));
   assert.ok(qwenText.includes('Answer with ONLY one JSON object'));
   assert.ok(qwenText.includes('"workers":{"farm":0,"lumber":0,"quarry":0}'));
+  assert.ok(qwenText.includes('"army":0'));
+  assert.ok(qwenText.includes('"none|farm|lumber|quarry|shipyard"'));
+  assert.ok(qwenText.includes('Twinrock'));
+  assert.ok(qwenText.includes('TRADE: closed.'));
+  assert.ok(qwenText.includes('Set "offer" to null.'));
   assert.ok(qwenText.includes('Forest Isle suffers drought.'));
-  assert.ok(qwenText.length < 4200, 'Qwen native-thinking prompt should stay short for fast local turns');
+  assert.ok(qwenText.length < 4700, 'Qwen native-thinking prompt should stay short for fast local turns');
 
   // Models without a separate thinking channel are asked to write their plan out loud first.
   const qwenRaw = buildQwenPlanPrompt(g, { reasoning: true }).map((m) => m.content).join('\n');
   assert.ok(qwenRaw.includes('short sentences in plain text'));
   assert.ok(qwenRaw.includes('The player watches these words live'));
   assert.ok(qwenRaw.includes('"workers":{"farm":0,"lumber":0,"quarry":0}'));
-  assert.ok(qwenRaw.length < 4500);
+  assert.ok(qwenRaw.length < 5100);
 
   const incoming = { say: 'Wood for stone?', workers: { farm: 2, lumber: 2, quarry: 0 }, build: 'quarry', offer: { give: 'wood', giveAmount: 2, want: 'stone', wantAmount: 3, message: 'Fair?' } };
   const dolphin = buildDolphinPlanPrompt(g, incoming);
@@ -87,14 +92,27 @@ test('prompts are short, include the current state, and ask for the strict forma
   assert.ok(dolphinText.includes('gives 2 wood and wants 3 stone'));
   assert.ok(dolphinText.includes('"reply":"accept|reject|none"'));
   assert.ok(dolphinText.includes('"reply" is your answer'));
-  assert.ok(dolphinText.length < 4800);
+  assert.ok(dolphinText.includes('"army":0'));
+  assert.ok(dolphinText.includes('TRADE: closed.'));
+  assert.ok(dolphinText.includes('and "reply" to "none"'));
+  assert.ok(dolphinText.length < 5400);
 
   const dolphinRaw = buildDolphinPlanPrompt(g, incoming, { reasoning: true }).map((m) => m.content).join('\n');
   assert.ok(dolphinRaw.includes('short sentences in plain text'));
-  assert.ok(dolphinRaw.length < 5200);
+  assert.ok(dolphinRaw.length < 5800);
 
   const noOffer = buildDolphinPlanPrompt(g, { ...incoming, offer: null });
   assert.ok(noOffer[1].content.includes("QWEN'S OFFER TO YOU: none. Set reply to none."));
+
+  // Once both shipyards exist the prompt opens trade and names who holds Twinrock.
+  const open = createGame();
+  open.islands.qwen.buildings.shipyard = 1;
+  open.islands.dolphin.buildings.shipyard = 1;
+  open.middle.owner = 'dolphin';
+  const openText = buildQwenPlanPrompt(open).map((m) => m.content).join('\n');
+  assert.ok(openText.includes('TRADE: open. You may make one offer.'));
+  assert.ok(openText.includes('Dolphin holds it'));
+  assert.ok(buildDolphinPlanPrompt(open, incoming).map((m) => m.content).join('\n').includes('TRADE: open.'));
 
   const reply = buildQwenReplyPrompt(g, { give: 'stone', giveAmount: 2, want: 'wood', wantAmount: 2, message: 'Deal?' }, 'Stone for timber.');
   const replyText = reply.map((m) => m.content).join('\n');
@@ -205,6 +223,10 @@ test('requestPlan reads JSON from the thinking channel when content is empty, an
     assert.equal(retried.data.reply, 'accept');
     assert.equal(retried.thinking, 'Second try. ');
     assert.equal(calls.length, 3, 'the empty first try is followed by exactly one retry');
+    assert.equal(calls[2].think, false, 'the retry turns reasoning off');
+    assert.equal(calls[2].jsonMode, true, 'the retry asks for JSON only');
+    assert.equal(calls[2].messages.length, 3);
+    assert.match(calls[2].messages[2].content, /cut off or unreadable/);
     assert.deepEqual(retries, [2]);
 
     await assert.rejects(
@@ -212,6 +234,46 @@ test('requestPlan reads JSON from the thinking channel when content is empty, an
       (error) => error instanceof AiError && error.code === 'empty' && /gave no answer after a retry/.test(error.message),
     );
     assert.equal(calls.length, 5, 'an empty reply gets one retry, not endless retries');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a cut-off thinking stream is retried without thinking so the model must answer in JSON', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const script = [
+    // First try: the model thinks and hits the token limit before writing any answer.
+    sse([
+      { type: 'thinking', text: 'Let me think about food, wood and Dolphin for a long time...' },
+      { type: 'done', reason: 'length' },
+    ]),
+    // Retry without thinking: a clean JSON answer.
+    sse([
+      { type: 'content', text: '{"say":"Answer now","workers":{"farm":2,"lumber":1,"quarry":0},"army":1,"build":"shipyard","offer":null}' },
+      { type: 'done', reason: 'stop' },
+    ]),
+  ];
+  globalThis.fetch = async (url, init) => {
+    calls.push(JSON.parse(init.body));
+    return script.shift();
+  };
+  try {
+    const g = createGame();
+    const retries = [];
+    const result = await requestPlan('qwen', g, { model: 'qwen3-abliterated:8b', onRetry: (attempt) => retries.push(attempt) });
+    assert.equal(calls.length, 2, 'the cut-off thinking gets exactly one retry');
+    assert.equal(calls[0].think, true);
+    assert.equal(calls[0].jsonMode, true);
+    assert.equal(calls[1].think, false, 'the retry turns thinking off');
+    assert.equal(calls[1].jsonMode, true, 'the retry asks for JSON only');
+    assert.equal(calls[1].messages.length, 3);
+    assert.match(calls[1].messages[2].content, /cut off or unreadable/);
+    assert.deepEqual(retries, [2]);
+    assert.equal(result.data.say, 'Answer now');
+    assert.equal(result.data.army, 1);
+    assert.equal(result.data.build, 'shipyard');
+    assert.equal(result.content.includes('Answer now'), true);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -256,6 +318,9 @@ test('full AI turn streams thinking live, applies plans and deals, and keeps eve
   };
   try {
     const g = createGame();
+    // Trade needs a shipyard on both islands first.
+    g.islands.qwen.buildings.shipyard = 1;
+    g.islands.dolphin.buildings.shipyard = 1;
     const thinkingSeen = [];
     const updates = [];
     await playTurn(g, {
@@ -319,8 +384,9 @@ test('full AI turn streams thinking live, applies plans and deals, and keeps eve
     assert.deepEqual(g.islands.dolphin.resources, { food: 13, wood: 2, stone: 14 });
     assert.equal(g.islands.qwen.pop, 9);
     assert.equal(g.islands.dolphin.pop, 9);
-    assert.deepEqual(g.islands.qwen.buildings, { farm: 1, lumber: 1, quarry: 1 });
-    assert.deepEqual(g.islands.dolphin.buildings, { farm: 1, lumber: 1, quarry: 1 });
+    assert.deepEqual(g.islands.qwen.buildings, { farm: 1, lumber: 1, quarry: 1, shipyard: 1 });
+    assert.deepEqual(g.islands.dolphin.buildings, { farm: 1, lumber: 1, quarry: 1, shipyard: 1 });
+    assert.equal(g.middle.owner, null, 'no soldiers marched, so Twinrock stays unclaimed');
     assert.equal(g.lastTrade.accepted, true);
     assert.equal(g.log.filter((e) => e.kind === 'system' && e.tone === 'warn').length, 0);
   } finally {
@@ -461,6 +527,9 @@ test('a timeout falls back to bots for the rest of the turn, without more slow c
   const failures = [];
   try {
     const g = createGame();
+    // Give both islands a shipyard so the bot trade steps can run on this turn.
+    g.islands.qwen.buildings.shipyard = 1;
+    g.islands.dolphin.buildings.shipyard = 1;
     await playTurn(g, {
       mode: 'ai',
       models: { qwen: 'qwen3-abliterated:8b', dolphin: 'dolphin3:8b' },

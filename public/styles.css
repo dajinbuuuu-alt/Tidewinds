@@ -1662,6 +1662,7 @@ button:disabled {
 }
 
 .entry-event,
+.entry-battle,
 .entry-deal,
 .entry-decline,
 .entry-system {
@@ -1752,6 +1753,34 @@ button:disabled {
 
 .entry-decline .entry-title {
   color: #5e5140;
+}
+
+.entry-battle {
+  border-color: #e3b7a8;
+  background: #fbebe4;
+}
+
+.entry-battle .entry-icon {
+  background: #f2cabb;
+  color: #9c3b27;
+}
+
+.entry-battle .entry-title {
+  color: #812f1d;
+}
+
+.entry-battle[data-tone="good"] {
+  border-color: #e5d193;
+  background: #f9f1d8;
+}
+
+.entry-battle[data-tone="good"] .entry-icon {
+  background: #f1dfa4;
+  color: #805912;
+}
+
+.entry-battle[data-tone="good"] .entry-title {
+  color: #76500f;
 }
 
 .entry-system[data-tone="warn"] {

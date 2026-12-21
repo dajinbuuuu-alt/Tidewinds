@@ -10,7 +10,7 @@ export class AiError extends Error {
   }
 }
 
-const CHAT_TIMEOUT_MS = 260000;
+const CHAT_TIMEOUT_MS = 320000;
 
 export async function fetchInstalledModels() {
   let res;
@@ -179,6 +179,7 @@ async function streamChat(model, messages, { think, jsonMode = true, onDelta } =
 
   let thinking = '';
   let content = '';
+  let doneReason = '';
   let fatal = null;
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -194,6 +195,8 @@ async function streamChat(model, messages, { think, jsonMode = true, onDelta } =
     } else if (event.type === 'content' && typeof event.text === 'string' && event.text) {
       content += event.text;
       emit({ thinking: '', content: event.text });
+    } else if (event.type === 'done') {
+      doneReason = typeof event.reason === 'string' ? event.reason : '';
     } else if (event.type === 'error') {
       fatal = new AiError(event.error || 'Ollama could not answer.', event.code || 'ollama');
     }
@@ -230,22 +233,26 @@ async function streamChat(model, messages, { think, jsonMode = true, onDelta } =
 
   if (fatal) throw fatal;
   if (!content.trim() && !thinking.trim()) throw new AiError('The model gave no answer.', 'empty');
-  return { thinking, content };
+  return { thinking, content, doneReason };
 }
 
 const RULES = `RULES:
 - Every turn each villager eats 1 food. The island also burns 1 wood per 2 villagers (round up).
 - Jobs: farm worker makes 2 food (only 1 in a drought); lumber worker makes 3 wood; quarry worker makes 2 stone. Each idle villager forages 1 food.
-- Each building has 2 job slots. Build costs: farm 4 wood + 2 stone (also +2 homes); lumber camp 2 wood + 3 stone; quarry 3 wood + 2 stone. A farm adds 2 homes; each farm adds 2 to the population cap. Base homes are 8.
+- Build costs: farm 4 wood + 2 stone (2 job slots, +2 homes); lumber camp 2 wood + 3 stone (2 job slots); quarry 3 wood + 2 stone (2 job slots); shipyard 5 wood + 3 stone (no jobs, opens trade). A farm adds 2 to the population cap. Base homes are 8.
+- Trading needs a shipyard on both islands. Without shipyards on both sides, no offer can be made or accepted.
+- A third island, Twinrock, lies between the two islands and has both wood and stone. Whoever holds Twinrock gets +2 wood and +2 stone each turn.
+- "army" in your plan is how many villagers march to Twinrock this turn. Soldiers do not work or forage, but they still eat and need wood.
+- If both islands send soldiers, the larger army wins Twinrock and both sides lose soldiers equal to the smaller army. Equal armies leave Twinrock unclaimed. If only one island sends soldiers, it takes or holds Twinrock. Battle never takes the last villager of an island.
 - If pop is under the cap, at least 6 food is left after eating, and nobody died, 1 new villager arrives.
 - Missing food or wood kills villagers. Cold never takes the last villager. When food runs out for good, the last villagers starve and the game ends.
 - The game has no turn limit. It runs turn after turn until one island loses all its villagers to starvation.
-- You get one trade offer per turn. Trades happen before building and production, and the other ruler must accept.
+- You get one trade offer per turn once trade is open. Trades happen before building and production, and the other ruler must accept.
 - Score = 10 per villager + all food, wood and stone + 6 per building. It shows how well your island is doing; staying alive wins.`;
 
-const SCHEMA_QWEN = `{"say":"message to Dolphin, max 15 words","workers":{"farm":0,"lumber":0,"quarry":0},"build":"none|farm|lumber|quarry","offer":null}`;
+const SCHEMA_QWEN = `{"say":"message to Dolphin, max 15 words","workers":{"farm":0,"lumber":0,"quarry":0},"army":0,"build":"none|farm|lumber|quarry|shipyard","offer":null}`;
 const SCHEMA_OFFER = `{"give":"food|wood|stone","giveAmount":2,"want":"food|wood|stone","wantAmount":2,"message":"max 12 words"}`;
-const SCHEMA_DOLPHIN = `{"say":"message to Qwen, max 15 words","workers":{"farm":0,"lumber":0,"quarry":0},"build":"none|farm|lumber|quarry","reply":"accept|reject|none","offer":null}`;
+const SCHEMA_DOLPHIN = `{"say":"message to Qwen, max 15 words","workers":{"farm":0,"lumber":0,"quarry":0},"army":0,"build":"none|farm|lumber|quarry|shipyard","reply":"accept|reject|none","offer":null}`;
 const SCHEMA_REPLY = `{"reply":"accept|reject","say":"short answer, max 12 words"}`;
 
 function islandLine(state, id) {
@@ -253,7 +260,26 @@ function islandLine(state, id) {
   const b = isl.buildings;
   const cap = 8 + 2 * b.farm;
   const r = isl.resources;
-  return `${isl.island} (${isl.ruler}): pop ${isl.pop}/${cap}; food ${r.food}, wood ${r.wood}, stone ${r.stone}; buildings: farm ${b.farm}, lumber camp ${b.lumber}, quarry ${b.quarry}; open job slots: farm ${b.farm * 2}, lumber ${b.lumber * 2}, quarry ${b.quarry * 2}.`;
+  return `${isl.island} (${isl.ruler}): pop ${isl.pop}/${cap}; food ${r.food}, wood ${r.wood}, stone ${r.stone}; buildings: farm ${b.farm}, lumber camp ${b.lumber}, quarry ${b.quarry}, shipyard ${b.shipyard || 0}; open job slots: farm ${b.farm * 2}, lumber ${b.lumber * 2}, quarry ${b.quarry * 2}; army last turn: ${isl.army || 0}.`;
+}
+
+function tradeIsOpen(state) {
+  return (state.islands.qwen.buildings.shipyard || 0) > 0 && (state.islands.dolphin.buildings.shipyard || 0) > 0;
+}
+
+function tradeLine(state, role) {
+  if (tradeIsOpen(state)) return 'TRADE: open. You may make one offer.';
+  const missing = [];
+  if (!(state.islands.qwen.buildings.shipyard > 0)) missing.push("Qwen's island");
+  if (!(state.islands.dolphin.buildings.shipyard > 0)) missing.push("Dolphin's island");
+  return `TRADE: closed. ${missing.join(' and ')} ${missing.length === 1 ? 'needs' : 'need'} a shipyard. Build one with "build":"shipyard". Set "offer" to null${role === 'dolphin' ? ' and "reply" to "none"' : ''}.`;
+}
+
+function middleLine(state) {
+  const owner = state.middle?.owner;
+  const held = owner ? `${state.islands[owner].ruler} holds it` : 'nobody holds it';
+  const last = state.middle?.lastBattle?.text ? ` Last battle: ${state.middle.lastBattle.text}` : '';
+  return `TWINROCK (middle island, +2 wood and +2 stone each turn to its holder): ${held}.${last}`;
 }
 
 function eventLine(state) {
@@ -272,11 +298,11 @@ export function buildQwenPlanPrompt(state, { reasoning = false } = {}) {
   return [
     {
       role: 'system',
-      content: `You are Qwen, ruler of Forest Isle in Tidewinds, a survival and trading game with no turn limit. Dolphin rules Stonehaven. Keep your villagers alive longer than Dolphin; the game ends when an island starves.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_QWEN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage. Do not assign more workers than open job slots (after your build) or more than your population.`,
+      content: `You are Qwen, ruler of Forest Isle in Tidewinds, a survival and trading game with no turn limit. Dolphin rules Stonehaven. Keep your villagers alive longer than Dolphin; the game ends when an island starves.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_QWEN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage or join the army. Do not assign more workers than open job slots (after your build) or more villagers than your population allows (workers + army).`,
     },
     {
       role: 'user',
-      content: `Turn ${state.turn + 1}. You are Qwen.\nYOUR ISLAND: ${islandLine(state, 'qwen')}\nDOLPHIN'S ISLAND: ${islandLine(state, 'dolphin')}\nTODAY'S EVENT: ${eventLine(state)}\nDecide your workers, build, message, and optional trade offer.`,
+      content: `Turn ${state.turn + 1}. You are Qwen.\nYOUR ISLAND: ${islandLine(state, 'qwen')}\nDOLPHIN'S ISLAND: ${islandLine(state, 'dolphin')}\n${middleLine(state)}\nTODAY'S EVENT: ${eventLine(state)}\n${tradeLine(state, 'qwen')}\nDecide your workers, army, build, message, and optional trade offer.`,
     },
   ];
 }
@@ -286,11 +312,11 @@ export function buildDolphinPlanPrompt(state, qwenPlan, { reasoning = false } = 
   return [
     {
       role: 'system',
-      content: `You are Dolphin, ruler of Stonehaven in Tidewinds, a survival and trading game with no turn limit. Qwen rules Forest Isle. Keep your villagers alive longer than Qwen; the game ends when an island starves.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_DOLPHIN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage. Do not assign more workers than open job slots (after your build) or more than your population. "reply" is your answer to Qwen's offer ("none" if Qwen made no offer). "offer" is your own offer: if you reject Qwen's offer, it works as your counteroffer.`,
+      content: `You are Dolphin, ruler of Stonehaven in Tidewinds, a survival and trading game with no turn limit. Qwen rules Forest Isle. Keep your villagers alive longer than Qwen; the game ends when an island starves.\n${RULES}\n${reasoning ? REASONING_NOTE : JSON_ONLY_NOTE}\n${SCHEMA_DOLPHIN}\nFor "offer", either use null or this shape: ${SCHEMA_OFFER}. "workers" are how many villagers you assign to each job; the rest forage or join the army. Do not assign more workers than open job slots (after your build) or more villagers than your population allows (workers + army). "reply" is your answer to Qwen's offer ("none" if Qwen made no offer). "offer" is your own offer: if you reject Qwen's offer, it works as your counteroffer.`,
     },
     {
       role: 'user',
-      content: `Turn ${state.turn + 1}. You are Dolphin.\nYOUR ISLAND: ${islandLine(state, 'dolphin')}\nQWEN'S ISLAND: ${islandLine(state, 'qwen')}\nTODAY'S EVENT: ${eventLine(state)}\nQWEN SAYS: "${qwenPlan.say || '...'}"\nQWEN'S OFFER TO YOU: ${offer ? `Qwen ${offerLine(offer)} Set reply to accept or reject.` : 'none. Set reply to none.'}\nDecide your workers, build, reply, message, and optional offer.`,
+      content: `Turn ${state.turn + 1}. You are Dolphin.\nYOUR ISLAND: ${islandLine(state, 'dolphin')}\nQWEN'S ISLAND: ${islandLine(state, 'qwen')}\n${middleLine(state)}\nTODAY'S EVENT: ${eventLine(state)}\nQWEN SAYS: "${qwenPlan.say || '...'}"\nQWEN'S OFFER TO YOU: ${offer ? `Qwen ${offerLine(offer)} Set reply to accept or reject.` : 'none. Set reply to none.'}\n${tradeLine(state, 'dolphin')}\nDecide your workers, army, build, reply, message, and optional offer.`,
     },
   ];
 }
@@ -322,18 +348,28 @@ function parseResultJson(result) {
   throw lastError;
 }
 
-// Stream one model answer and read its JSON. If the answer is empty or unusable, try once more.
+const RETRY_NOTE = 'Your last answer was cut off or unreadable. Answer now with only one JSON object and no other words.';
+
+// Stream one model answer and read its JSON. If the answer is empty, cut off or unusable, try once more.
+// The retry turns off slow reasoning and asks for JSON only, so a cut-off thinker must answer now.
 async function streamParsedAnswer(model, messages, options) {
   let lastError = null;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const retry = attempt === 2;
+    const attemptMessages = retry ? [...messages, { role: 'user', content: RETRY_NOTE }] : messages;
+    const attemptOptions = retry ? { ...options, think: false, jsonMode: true } : options;
     try {
-      const result = await streamChat(model, messages, options);
+      const result = await streamChat(model, attemptMessages, attemptOptions);
+      // A thinking stream that hit the token limit before writing an answer is not an answer.
+      if (result.doneReason === 'length' && !result.content.trim()) {
+        throw new AiError('The model ran out of room before it wrote its answer.', 'parse');
+      }
       const data = parseResultJson(result);
       return { data, thinking: result.thinking, content: result.content };
     } catch (error) {
       lastError = error;
       const retryable = error instanceof AiError && (error.code === 'empty' || error.code === 'parse');
-      if (!retryable || attempt === 2) break;
+      if (!retryable || retry) break;
       if (typeof options.onRetry === 'function') {
         try {
           options.onRetry(attempt + 1, error);

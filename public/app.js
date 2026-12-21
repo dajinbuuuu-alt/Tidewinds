@@ -3,7 +3,7 @@
 
 import {
   createGame, playTurn, addSystemEntry, ISLANDS, BUILDINGS, BUILDING_KEYS, RESOURCES, ROLES,
-  jobCaps, popCap, needsFor, other, scoreOf, scoreParts,
+  jobCaps, popCap, needsFor, other, scoreOf, scoreParts, tradeOpen,
 } from './game.js';
 import { fetchInstalledModels, chooseModels } from './ai.js';
 import { initWorld } from './world.js';
@@ -71,8 +71,9 @@ function cacheEls() {
     const card = $(`hud${Title}`);
     const refs = {
       card,
-      pop: $(`${id}Pop`), popCap: $(`${id}PopCap`), needs: $(`${id}Needs`), foot: $(`${id}Foot`), score: $(`${id}Score`),
+      pop: $(`${id}Pop`), popCap: $(`${id}PopCap`), needs: $(`${id}Needs`), army: $(`${id}Army`), foot: $(`${id}Foot`), score: $(`${id}Score`),
       chips: {},
+      shipyard: null,
     };
     for (const r of RESOURCES) {
       refs[r] = $(`${id}${cap(r)}`);
@@ -87,6 +88,12 @@ function cacheEls() {
         slots: chip.querySelector('[data-b-slots]'),
       };
     }
+    const shipyardChip = card.querySelector('.bld-chip[data-b="shipyard"]');
+    refs.shipyard = {
+      chip: shipyardChip,
+      count: shipyardChip.querySelector('[data-b-count]'),
+      note: shipyardChip.querySelector('[data-b-note]'),
+    };
     els.islands[id] = refs;
   }
 }
@@ -259,6 +266,9 @@ function footNote(report) {
     const cause = report.deficits.food > 0 && report.deficits.wood > 0 ? 'hunger and cold' : report.deficits.food > 0 ? 'hunger' : 'cold';
     return { html: `${icon('alert')} Lost ${plural(report.deaths.total, 'villager')} to ${cause}.`, tone: 'bad' };
   }
+  if (report.battleLoss > 0) {
+    return { html: `${icon('army')} Lost ${plural(report.battleLoss, 'soldier')} at Twinrock.`, tone: 'bad' };
+  }
   if (report.grew && builtName) return { html: `${icon('build')} Built a ${builtName} · a villager arrived.`, tone: 'good' };
   if (report.grew) return { html: `${icon('people')} A new villager arrived.`, tone: 'good' };
   if (builtName) return { html: `${icon('build')} Built a ${builtName}.`, tone: 'good' };
@@ -302,6 +312,12 @@ function renderHud() {
       chip.slots.textContent = String(caps[key] || 0);
       chip.chip.title = `${plural(count, BUILDINGS[key].name.toLowerCase())} · ${workers[key] || 0} of ${caps[key] || 0} workers this turn`;
     }
+    const yards = island.buildings.shipyard || 0;
+    refs.shipyard.chip.dataset.empty = yards === 0 ? 'true' : 'false';
+    refs.shipyard.count.textContent = String(yards);
+    refs.shipyard.note.textContent = yards === 0 ? 'Unlocks trade' : tradeOpen(game) ? 'Trade open' : 'Waiting for other';
+    refs.shipyard.chip.title = `Shipyard ×${yards} · costs 5 wood + 3 stone · both islands need one to trade`;
+    refs.army.textContent = String(island.army || 0);
 
     const foot = footNote(report);
     refs.foot.innerHTML = foot.html;
@@ -314,6 +330,12 @@ function renderHud() {
 }
 
 function renderStrait() {
+  if (!tradeOpen(app.game)) {
+    els.tradeState.dataset.state = 'idle';
+    els.tradeKicker.textContent = 'Across the strait';
+    els.tradeText.textContent = 'Both islands need a shipyard before they can trade.';
+    return;
+  }
   const trade = app.game.lastTrade;
   if (!trade) {
     els.tradeState.dataset.state = 'idle';
@@ -565,8 +587,10 @@ function entryHtml(entry) {
     if (e.actions) {
       const w = e.actions.workers;
       const build = e.actions.build && e.actions.build !== 'none' ? `Plans: ${BUILDINGS[e.actions.build].name}` : 'No build planned';
+      const army = e.actions.army || 0;
       extra += `<div class="action-line">
         <span class="act-chip">${icon('people')}<span><b>${w.farm}</b> farm · <b>${w.lumber}</b> lumber · <b>${w.quarry}</b> quarry</span></span>
+        ${army > 0 ? `<span class="act-chip act-army">${icon('army')}<span><b>${army}</b> to Twinrock</span></span>` : ''}
         <span class="act-chip">${icon('build')}<span>${esc(build)}</span></span>
       </div>`;
       if (e.actions.reply) extra += replyPill(e.actions.reply, other(actor));
@@ -578,6 +602,10 @@ function entryHtml(entry) {
       <span class="avatar avatar-sm avatar-${actor}" aria-hidden="true">${esc(name.charAt(0))}</span>
       <div class="entry-body"><div class="entry-meta"><strong>${esc(name)}</strong><span>${esc(meta)}</span></div><blockquote>“${esc(e.text)}”</blockquote>${extra}</div>
     </div>`;
+  }
+
+  if (e.kind === 'battle') {
+    return `<div class="entry entry-battle" data-tone="${esc(e.tone || 'bad')}"><span class="entry-icon" aria-hidden="true">${icon('army')}</span><div class="entry-body"><strong class="entry-title">${esc(e.title)}</strong><p>${esc(e.text)}</p></div></div>`;
   }
 
   if (e.kind === 'deal') {

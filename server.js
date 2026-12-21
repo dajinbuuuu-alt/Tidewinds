@@ -93,11 +93,12 @@ function ollamaBody(payload, stream) {
   if (payload.jsonMode !== false) body.format = 'json';
   if (typeof payload.think === 'boolean') body.think = payload.think;
   if (payload.think === true) {
-    body.options = { temperature: 0.6, num_predict: 1000, num_ctx: 4096 };
+    // Thinking models need room for a long reasoning stream and then the JSON answer.
+    body.options = { temperature: 0.6, num_predict: 4096, num_ctx: 8192 };
   } else if (payload.jsonMode === false) {
-    body.options = { temperature: 0.6, num_predict: 420, num_ctx: 4096 };
+    body.options = { temperature: 0.6, num_predict: 900, num_ctx: 4096 };
   } else {
-    body.options = { temperature: 0.6, num_predict: 260, num_ctx: 2048 };
+    body.options = { temperature: 0.6, num_predict: 400, num_ctx: 2048 };
   }
   return body;
 }
@@ -127,7 +128,7 @@ function modelError(payload, status, detail) {
   };
 }
 
-export function createAppServer({ ollamaUrl = process.env.OLLAMA_URL || DEFAULT_OLLAMA, chatTimeoutMs = 240000 } = {}) {
+export function createAppServer({ ollamaUrl = process.env.OLLAMA_URL || DEFAULT_OLLAMA, chatTimeoutMs = 300000 } = {}) {
   const base = String(ollamaUrl).replace(/\/+$/, '');
 
   async function ollamaTags() {
@@ -276,7 +277,7 @@ export function createAppServer({ ollamaUrl = process.env.OLLAMA_URL || DEFAULT_
         sentAny = true;
         sendEvent({ type: 'content', text: content });
       }
-      if (chunk?.done === true) sendEvent({ type: 'done' });
+      if (chunk?.done === true) sendEvent({ type: 'done', reason: typeof chunk.done_reason === 'string' ? chunk.done_reason : '' });
     };
 
     const reader = upstream.body.getReader();

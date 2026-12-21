@@ -365,6 +365,33 @@
   box-shadow: 0 0 0 3px rgba(58, 161, 165, 0.25);
 }
 
+.island-tag-middle {
+  border-left-color: #d8c8a6;
+}
+
+.island-tag-middle .tag-dot {
+  background: #d8c8a6;
+  box-shadow: 0 0 0 3px rgba(216, 200, 166, 0.25);
+}
+
+.island-tag-middle[data-owner="qwen"] {
+  border-left-color: #e0714f;
+}
+
+.island-tag-middle[data-owner="qwen"] .tag-dot {
+  background: #e0714f;
+  box-shadow: 0 0 0 3px rgba(224, 113, 79, 0.25);
+}
+
+.island-tag-middle[data-owner="dolphin"] {
+  border-left-color: #3aa1a5;
+}
+
+.island-tag-middle[data-owner="dolphin"] .tag-dot {
+  background: #3aa1a5;
+  box-shadow: 0 0 0 3px rgba(58, 161, 165, 0.25);
+}
+
 .tag-text {
   display: flex;
   flex-direction: column;
@@ -638,6 +665,10 @@
   font-weight: 700;
 }
 
+.hud-army .icon {
+  color: var(--danger);
+}
+
 .hud-needs {
   white-space: nowrap;
 }
@@ -671,8 +702,14 @@
 
 .hud-buildings {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
+}
+
+@media (max-width: 900px) {
+  .hud-buildings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .bld-chip {
@@ -1698,5 +1735,33 @@
   .cam-btn {
     padding: 5px 7px;
     font-size: 9px;
+  }
+}
+
+/* On narrow layouts the three 3D labels sit close together: show only the island names. */
+@media (max-width: 1220px) {
+  .island-tag {
+    gap: 4px;
+    padding: 3px 6px 4px 5px;
+  }
+
+  .island-tag .tag-sub {
+    display: none;
+  }
+
+  .tag-text strong {
+    font-size: 8.5px;
+  }
+
+  .tag-dot {
+    width: 6px;
+    height: 6px;
+    margin-top: 2px;
+  }
+}
+
+@media (max-width: 420px) {
+  .island-tag .tag-dot {
+    display: none;
   }
 }

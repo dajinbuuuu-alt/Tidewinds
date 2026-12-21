@@ -1,11 +1,12 @@
-// Tidewinds 3D world. A small Three.js scene with two islands, low-poly buildings that appear
-// when they are built, villagers, trees, mountains, water and a free orbit/pan/zoom camera.
+// Tidewinds 3D world. A small Three.js scene with three islands (Forest Isle, Twinrock in the
+// middle and Stonehaven), low-poly buildings that appear when they are built, villagers, trees,
+// mountains, water and a free orbit/pan/zoom camera.
 // The bundled Three.js build lives in ./vendor/three-bundle.js (MIT licence, see vendor/THREE-LICENSE.txt).
 
 import { THREE, OrbitControls, CSS2DRenderer, CSS2DObject } from './vendor/three-bundle.js';
 
 const ISLAND_RADIUS = 11.6;
-const ISLAND_X = { qwen: -22, dolphin: 22 };
+const ISLAND_X = { qwen: -36, middle: 0, dolphin: 36 };
 const PLAZA_Z = 3.3;
 
 const BUILDING_SLOTS = [
@@ -26,9 +27,10 @@ const BUILDING_SLOTS = [
 ];
 
 const VIEWS = {
-  overview: { pos: [0, 22, 47], target: [0, 2.6, -0.5] },
-  qwen: { pos: [-22, 11.8, 27], target: [-22, 3.4, 0] },
-  dolphin: { pos: [22, 13.8, 28.5], target: [22, 4.2, -0.5] },
+  overview: { pos: [0, 35, 97], target: [0, 2.4, -2] },
+  qwen: { pos: [-36, 13.5, 27], target: [-36, 3.4, 0] },
+  middle: { pos: [0, 12.5, 26], target: [0, 2.8, 0] },
+  dolphin: { pos: [36, 14.5, 28.5], target: [36, 4.2, -0.5] },
 };
 
 // ---------- Math helpers ----------
@@ -53,7 +55,7 @@ function gauss(x, z, cx, cz, amp, sigma) {
 }
 
 function edgeWobble(id, theta) {
-  const seed = id === 'qwen' ? 0.4 : 2.1;
+  const seed = id === 'qwen' ? 0.4 : id === 'middle' ? 4.4 : 2.1;
   return 1 + 0.055 * Math.sin(3 * theta + seed) + 0.03 * Math.sin(5 * theta + seed * 2.3);
 }
 
@@ -71,6 +73,13 @@ export function terrainHeight(id, x, z) {
       + gauss(x, z, 3.1, -3.5, 2.0, 3.0)
       + gauss(x, z, 0.3, -5.6, 1.8, 2.6)
       + gauss(x, z, -5.6, -1.6, 1.0, 2.1);
+  } else if (id === 'middle') {
+    // A low, mixed island: enough hills for wood and open rock for stone.
+    hills = gauss(x, z, -2.8, -3.6, 2.4, 3.0)
+      + gauss(x, z, 2.9, -3.2, 2.1, 2.7)
+      + gauss(x, z, 0.2, -5.4, 1.6, 2.2)
+      + gauss(x, z, 5.6, -0.8, 1.4, 1.9)
+      + gauss(x, z, -5.4, -0.4, 1.3, 1.8);
   } else {
     hills = gauss(x, z, -3.4, -4.0, 6.1, 1.75)
       + gauss(x, z, 2.3, -3.6, 5.2, 1.55)
@@ -121,6 +130,16 @@ function terrainColor(id, x, z, h) {
     const t = smooth(1.4, 4.8, h);
     c.copy(low).lerp(mid, smooth(0.9, 2.6, h)).lerp(high, t * 0.75);
     c.offsetHSL(0.008 * grain, 0, 0.035 * grain);
+    return c;
+  }
+  if (id === 'middle') {
+    const moss = new THREE.Color().setHex(0x6f9a6c);
+    const mossDark = new THREE.Color().setHex(0x557f5c);
+    const rockLow = new THREE.Color().setHex(0x7d8c8e);
+    const rockHigh = new THREE.Color().setHex(0xa9b2ae);
+    const rocky = smooth(1.4, 3.6, h + grain * 0.35);
+    c.copy(moss).lerp(mossDark, smooth(0.8, 2.0, h)).lerp(rockLow, rocky * 0.85).lerp(rockHigh, smooth(3.2, 4.6, h) * 0.6);
+    c.offsetHSL(0.006 * grain, 0, 0.03 * grain);
     return c;
   }
   const moss = new THREE.Color().setHex(0x709177);
@@ -434,7 +453,34 @@ function makeQuarry() {
   return shadowAll(g);
 }
 
-const BUILDING_MAKERS = { farm: makeFarm, lumber: makeLumber, quarry: makeQuarry };
+function makeShipyard() {
+  const g = new THREE.Group();
+  // Quay and timber pier.
+  g.add(box(M.stoneDark, 2.16, 0.18, 1.78, 0, 0.09, 0));
+  g.add(box(M.wood, 1.96, 0.12, 0.66, 0, 0.24, 0.5));
+  for (const x of [-0.82, 0.82]) {
+    g.add(box(M.woodDark, 0.14, 0.5, 0.14, x, 0.35, 0.8));
+    g.add(box(M.woodDark, 0.14, 0.5, 0.14, x, 0.35, 0.22));
+  }
+  // Boat shed with a teal roof.
+  g.add(box(M.plaster, 1.14, 0.8, 1.0, -0.44, 0.62, -0.32));
+  g.add(gable(M.plaster, 1.14, 0.36, 1.0, 1.02));
+  g.add(roofPair(M.roofTeal, 1.46, 1.26, 0.44, 1.02));
+  g.add(box(M.woodDark, 0.32, 0.46, 0.06, -0.44, 0.44, 0.19));
+  g.add(box(M.amber, 0.18, 0.18, 0.05, -0.02, 0.84, 0.19));
+  // Mast and pennant.
+  g.add(cyl(M.woodDark, 0.05, 0.065, 1.9, 6, 0.84, 1.2, -0.52));
+  g.add(box(M.flag, 0.4, 0.26, 0.035, 1.02, 1.94, -0.52));
+  // Planks and a hull on stocks, ready for the next boat.
+  for (let i = 0; i < 3; i++) g.add(box(M.woodLight, 0.88, 0.05, 0.15, 0.52, 0.3, 0.26 + i * 0.2));
+  const hull = box(M.woodDark, 0.98, 0.26, 0.48, 0.48, 0.52, -0.34);
+  hull.rotation.z = 0.08;
+  g.add(hull);
+  g.add(box(M.woodLight, 0.7, 0.24, 0.14, 0.48, 0.6, -0.34));
+  return shadowAll(g);
+}
+
+const BUILDING_MAKERS = { farm: makeFarm, lumber: makeLumber, quarry: makeQuarry, shipyard: makeShipyard };
 
 // ---------- Trees and rocks ----------
 
@@ -479,10 +525,12 @@ function blockedByVillage(x, z, margin = 1.55) {
 }
 
 function placeTrees(id, group) {
-  const rand = seededRandom(id === 'qwen' ? 1337 : 4242);
-  const palette = id === 'qwen' ? [M.pineDark, M.pineMid, M.pineLight] : [M.pineTeal, M.pineDark, M.pineMid];
+  const rand = seededRandom(id === 'qwen' ? 1337 : id === 'middle' ? 777 : 4242);
+  const palette = id === 'qwen'
+    ? [M.pineDark, M.pineMid, M.pineLight]
+    : id === 'middle' ? [M.pineDark, M.pineTeal, M.pineMid] : [M.pineTeal, M.pineDark, M.pineMid];
   const spots = [];
-  const maxTrees = id === 'qwen' ? 56 : 8;
+  const maxTrees = id === 'qwen' ? 56 : id === 'middle' ? 28 : 8;
   for (let attempt = 0; attempt < 700 && spots.length < maxTrees; attempt++) {
     const theta = rand() * Math.PI * 2;
     const frac = 0.34 + rand() * 0.58;
@@ -495,8 +543,11 @@ function placeTrees(id, group) {
     if (z > 0.2 && Math.abs(x) < 7.2) continue;
     if (z > 4.7 && Math.abs(x) < 9.3) continue;
     if (Math.hypot(x, z - PLAZA_Z) < 3.1) continue;
-    if (blockedByVillage(x, z, id === 'qwen' ? 1.85 : 2.1)) continue;
-    if (spots.some((p) => Math.hypot(p.x - x, p.z - z) < (id === 'qwen' ? 1.18 : 2.4))) continue;
+    if (id === 'middle') {
+      // Leave the flag clearing open.
+      if (Math.hypot(x, z) < 3.2) continue;
+    } else if (blockedByVillage(x, z, id === 'qwen' ? 1.85 : 2.1)) continue;
+    if (spots.some((p) => Math.hypot(p.x - x, p.z - z) < (id === 'qwen' ? 1.18 : id === 'middle' ? 1.7 : 2.4))) continue;
     spots.push({ x, z, h });
   }
   for (const spot of spots) {
@@ -514,10 +565,11 @@ function placeTrees(id, group) {
 }
 
 function placeRocks(id, group) {
-  const rand = seededRandom(id === 'dolphin' ? 909 : 707);
+  const rand = seededRandom(id === 'dolphin' ? 909 : id === 'middle' ? 505 : 707);
   const palette = [M.rockA, M.rockB, M.rockC];
+  const target = id === 'dolphin' ? 38 : id === 'middle' ? 24 : 6;
   let placed = 0;
-  for (let attempt = 0; attempt < 600 && placed < (id === 'dolphin' ? 38 : 6); attempt++) {
+  for (let attempt = 0; attempt < 600 && placed < target; attempt++) {
     const theta = rand() * Math.PI * 2;
     const frac = 0.3 + rand() * 0.64;
     const rr = ISLAND_RADIUS * frac * edgeWobble(id, theta);
@@ -526,10 +578,12 @@ function placeRocks(id, group) {
     const h = terrainHeight(id, x, z);
     if (h < 0.35) continue;
     if (Math.hypot(x, z - PLAZA_Z) < 2.9) continue;
-    if (blockedByVillage(x, z, 1.75)) continue;
+    if (id === 'middle') {
+      if (Math.hypot(x, z) < 2.9) continue;
+    } else if (blockedByVillage(x, z, 1.75)) continue;
     if (z > 0.4 && Math.abs(x) < 6.8 && rand() > 0.25) continue;
     const rock = new THREE.Mesh(GEO.boulder, palette[Math.floor(rand() * palette.length)]);
-    const s = 0.45 + rand() * (id === 'dolphin' ? 1.65 : 0.8);
+    const s = 0.45 + rand() * (id === 'dolphin' ? 1.65 : id === 'middle' ? 1.1 : 0.8);
     rock.scale.set(s, s * (0.55 + rand() * 0.45), s * (0.8 + rand() * 0.3));
     rock.rotation.set(rand() * 3, rand() * 3, rand() * 3);
     rock.position.set(x, h + s * 0.12, z);
@@ -714,10 +768,10 @@ export function initWorld({ viewport, host }) {
   sun.position.set(-38, 62, 36);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -48;
-  sun.shadow.camera.right = 48;
-  sun.shadow.camera.top = 46;
-  sun.shadow.camera.bottom = -46;
+  sun.shadow.camera.left = -58;
+  sun.shadow.camera.right = 58;
+  sun.shadow.camera.top = 48;
+  sun.shadow.camera.bottom = -48;
   sun.shadow.camera.near = 4;
   sun.shadow.camera.far = 150;
   sun.shadow.bias = -0.0005;
@@ -777,13 +831,16 @@ export function initWorld({ viewport, host }) {
         col = mix(col, uWarm, sheen * 0.16);
         float glint = pow(max(0.0, ripple * ripple2), 16.0);
         col += vec3(1.0, 0.94, 0.8) * glint * 0.16;
-        float d1 = distance(vWorld.xz, vec2(-22.0, 0.0));
-        float d2 = distance(vWorld.xz, vec2(22.0, 0.0));
+        float d1 = distance(vWorld.xz, vec2(-36.0, 0.0));
+        float d2 = distance(vWorld.xz, vec2(36.0, 0.0));
+        float d3 = distance(vWorld.xz, vec2(0.0, 0.0));
         float f1 = smoothstep(12.3, 10.5, d1) * smoothstep(9.4, 10.7, d1);
         float f2 = smoothstep(12.3, 10.5, d2) * smoothstep(9.4, 10.7, d2);
+        float f3 = smoothstep(12.3, 10.5, d3) * smoothstep(9.4, 10.7, d3);
         float b1 = smoothstep(0.7, 0.95, sin(d1 * 2.35 - uTime * 1.12) * 0.5 + 0.5) * smoothstep(14.7, 12.0, d1) * smoothstep(10.4, 12.0, d1);
         float b2 = smoothstep(0.7, 0.95, sin(d2 * 2.35 - uTime * 1.12 + 1.4) * 0.5 + 0.5) * smoothstep(14.7, 12.0, d2) * smoothstep(10.4, 12.0, d2);
-        float foam = clamp(f1 + f2 + (b1 + b2) * 0.62, 0.0, 1.0);
+        float b3 = smoothstep(0.7, 0.95, sin(d3 * 2.35 - uTime * 1.12 + 2.8) * 0.5 + 0.5) * smoothstep(14.7, 12.0, d3) * smoothstep(10.4, 12.0, d3);
+        float foam = clamp(f1 + f2 + f3 + (b1 + b2 + b3) * 0.62, 0.0, 1.0);
         col = mix(col, uFoam, foam * 0.9);
         float fogAmount = smoothstep(uFogNear, uFogFar, length(vWorld - cameraPosition));
         col = mix(col, uFog, fogAmount);
@@ -824,12 +881,28 @@ export function initWorld({ viewport, host }) {
     placeTrees(id, group);
     placeRocks(id, group);
 
+    // Twinrock has no village. A flag at its center shows who holds the middle island.
+    let flagMat = null;
+    if (id === 'middle') {
+      const mast = new THREE.Group();
+      mast.add(cyl(M.stoneDark, 0.42, 0.5, 0.22, 8, 0, 0.11, 0));
+      mast.add(cyl(M.woodDark, 0.07, 0.1, 2.6, 6, 0, 1.42, 0));
+      flagMat = mat(0xd8c8a6);
+      mast.add(box(flagMat, 1.05, 0.62, 0.05, 0.56, 2.42, 0));
+      mast.position.set(0, terrainHeight('middle', 0, 0) - 0.02, 0);
+      shadowAll(mast);
+      group.add(mast);
+    }
+
+    const titles = { qwen: "Qwen's Forest Isle", middle: 'Twinrock', dolphin: "Dolphin's Stonehaven" };
     const tag = document.createElement('div');
     tag.className = `island-tag island-tag-${id}`;
-    tag.innerHTML = `<span class="tag-dot" aria-hidden="true"></span><span class="tag-text"><strong>${id === 'qwen' ? "Qwen's Forest Isle" : "Dolphin's Stonehaven"}</strong><span class="tag-sub"><b data-tag-pop>8</b> villagers · <b data-tag-buildings>2</b> buildings</span><span class="tag-status" data-tag-status hidden></span></span>`;
+    tag.innerHTML = id === 'middle'
+      ? `<span class="tag-dot" aria-hidden="true"></span><span class="tag-text"><strong>${titles.middle}</strong><span class="tag-sub"><b data-tag-owner>Unclaimed</b> · <span class="tag-booty">+2 wood +2 stone</span></span></span>`
+      : `<span class="tag-dot" aria-hidden="true"></span><span class="tag-text"><strong>${titles[id]}</strong><span class="tag-sub"><b data-tag-pop>8</b> villagers · <b data-tag-buildings>2</b> buildings</span><span class="tag-status" data-tag-status hidden></span></span>`;
     const label = new CSS2DObject(tag);
     const peak = peakHeight(id);
-    label.position.set(0, Math.max(peak + 2.6, id === 'qwen' ? 7.0 : 10.0), -1.2);
+    label.position.set(0, Math.max(peak + 2.6, id === 'qwen' ? 7.0 : id === 'middle' ? 6.4 : 10.0), -1.2);
     group.add(label);
 
     return {
@@ -837,6 +910,7 @@ export function initWorld({ viewport, host }) {
       group,
       tag,
       label,
+      flagMat,
       buildings: [],
       villagers: [],
       pop: -1,
@@ -844,6 +918,7 @@ export function initWorld({ viewport, host }) {
   };
 
   islands.qwen = makeIsland('qwen');
+  islands.middle = makeIsland('middle');
   islands.dolphin = makeIsland('dolphin');
 
   // A tiny ferry in the strait.
@@ -943,7 +1018,7 @@ export function initWorld({ viewport, host }) {
     move.multiplyScalar(speed * dt);
     camera.position.add(move);
     controls.target.add(move);
-    controls.target.x = clamp(controls.target.x, -50, 50);
+    controls.target.x = clamp(controls.target.x, -64, 64);
     controls.target.z = clamp(controls.target.z, -34, 30);
     controls.target.y = clamp(controls.target.y, 0.5, 12);
   }
@@ -961,18 +1036,23 @@ export function initWorld({ viewport, host }) {
   }
 
   // ----- Sync scene with game state -----
+  const BUILDING_ORDER = ['farm', 'lumber', 'quarry', 'shipyard'];
+
   function syncIsland(id, state, instant) {
     const island = islands[id];
     const gameIsland = state.islands[id];
     const wantTypes = [];
-    for (const type of ['farm', 'lumber', 'quarry']) {
-      for (let i = 0; i < gameIsland.buildings[type]; i++) wantTypes.push(type);
+    for (const type of BUILDING_ORDER) {
+      for (let i = 0; i < (gameIsland.buildings[type] || 0); i++) wantTypes.push(type);
     }
 
-    // Remove extras when a new game starts with fewer buildings.
-    while (island.buildings.length > wantTypes.length) {
-      const extra = island.buildings.pop();
-      island.group.remove(extra.group);
+    // Slots follow this order, so rebuild the island's buildings when the mix changes.
+    const same = island.buildings.length === wantTypes.length && island.buildings.every((b, i) => b.type === wantTypes[i]);
+    if (!same) {
+      while (island.buildings.length) {
+        const old = island.buildings.pop();
+        island.group.remove(old.group);
+      }
     }
 
     // Add new buildings, with a small pop-in when the game is running.
@@ -1017,12 +1097,26 @@ export function initWorld({ viewport, host }) {
     bldEl.textContent = String(total);
     const b = gameIsland.buildings;
     const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-    island.tag.title = `${plural(gameIsland.pop, 'villager', 'villagers')} · ${plural(b.farm, 'farm', 'farms')}, ${plural(b.lumber, 'lumber camp', 'lumber camps')}, ${plural(b.quarry, 'quarry', 'quarries')}`;
+    island.tag.title = `${plural(gameIsland.pop, 'villager', 'villagers')} · ${plural(b.farm, 'farm', 'farms')}, ${plural(b.lumber, 'lumber camp', 'lumber camps')}, ${plural(b.quarry, 'quarry', 'quarries')}, ${plural(b.shipyard || 0, 'shipyard', 'shipyards')}`;
+  }
+
+  // Twinrock's flag takes the color of the island that holds it.
+  function syncMiddle(state) {
+    const middle = islands.middle;
+    const info = state.middle || { owner: null, lastBattle: null };
+    const flagColors = { qwen: 0xe0714f, dolphin: 0x3aa1a5 };
+    if (middle.flagMat) middle.flagMat.color.setHex(flagColors[info.owner] || 0xd8c8a6);
+    middle.tag.dataset.owner = info.owner || 'none';
+    const ownerEl = middle.tag.querySelector('[data-tag-owner]');
+    if (ownerEl) ownerEl.textContent = info.owner ? `Held by ${state.islands[info.owner].ruler}` : 'Unclaimed';
+    const holder = info.owner ? `${state.islands[info.owner].ruler} holds Twinrock` : 'Twinrock is unclaimed';
+    middle.tag.title = `${holder} · +2 wood and +2 stone each turn to its holder${info.lastBattle?.text ? ` · ${info.lastBattle.text}` : ''}`;
   }
 
   function sync(state, { instant = false } = {}) {
     syncIsland('qwen', state, instant);
     syncIsland('dolphin', state, instant);
+    syncMiddle(state);
   }
 
   function setActivity(role, label) {
@@ -1087,9 +1181,9 @@ export function initWorld({ viewport, host }) {
 
     // Ocean ferry crossing the strait.
     const ferryT = t * 0.085 + 0.7;
-    const bx = reduceMotion ? 0 : Math.sin(ferryT) * 11.5;
+    const bx = reduceMotion ? 0 : Math.sin(ferryT) * 20;
     const dir = reduceMotion ? 0 : Math.cos(ferryT);
-    boat.position.set(bx, 0.28 + Math.sin(t * 1.3) * (reduceMotion ? 0.03 : 0.11), 5.4 + Math.sin(t * 0.33) * 1.4);
+    boat.position.set(bx, 0.28 + Math.sin(t * 1.3) * (reduceMotion ? 0.03 : 0.11), 20 + Math.sin(t * 0.33) * 1.4);
     boat.rotation.y = dir >= 0 ? 0.12 : Math.PI - 0.12;
     boat.rotation.z = Math.sin(t * 1.05) * (reduceMotion ? 0.015 : 0.055);
     boat.rotation.x = Math.sin(t * 0.85 + 1) * (reduceMotion ? 0.01 : 0.035);

@@ -10,8 +10,11 @@ export const BUILDINGS = {
   farm: { name: 'Farm', cost: { wood: 4, stone: 2 }, jobs: 2, output: '+2 food per worker (1 in drought)' },
   lumber: { name: 'Lumber camp', cost: { wood: 2, stone: 3 }, jobs: 2, output: '+3 wood per worker' },
   quarry: { name: 'Quarry', cost: { wood: 3, stone: 2 }, jobs: 2, output: '+2 stone per worker' },
+  shipyard: { name: 'Shipyard', cost: { wood: 5, stone: 3 }, jobs: 0, output: 'Opens trade when both islands have one' },
 };
+// Buildings that take workers (job slots). The shipyard is in STRUCTURE_KEYS but has no jobs.
 export const BUILDING_KEYS = ['farm', 'lumber', 'quarry'];
+export const STRUCTURE_KEYS = ['farm', 'lumber', 'quarry', 'shipyard'];
 
 export const ISLANDS = {
   qwen: {
@@ -19,15 +22,24 @@ export const ISLANDS = {
     island: 'Forest Isle',
     specialty: 'wood',
     tagline: 'Rich forests, little stone',
-    start: { pop: 8, resources: { food: 12, wood: 12, stone: 4 }, buildings: { farm: 1, lumber: 1, quarry: 0 } },
+    start: { pop: 8, resources: { food: 12, wood: 12, stone: 4 }, buildings: { farm: 1, lumber: 1, quarry: 0, shipyard: 0 } },
   },
   dolphin: {
     ruler: 'Dolphin',
     island: 'Stonehaven',
     specialty: 'stone',
     tagline: 'Rich mountains, little wood',
-    start: { pop: 8, resources: { food: 12, wood: 5, stone: 16 }, buildings: { farm: 1, lumber: 0, quarry: 1 } },
+    start: { pop: 8, resources: { food: 12, wood: 5, stone: 16 }, buildings: { farm: 1, lumber: 0, quarry: 1, shipyard: 0 } },
   },
+};
+
+// The third island sits between the two rivals. It has both wood and stone, and whoever
+// holds it gets a share of both each turn.
+export const TWINROCK = {
+  id: 'middle',
+  name: 'Twinrock',
+  tagline: 'The middle island: rich in wood and stone',
+  tribute: { wood: 2, stone: 2 },
 };
 
 const UNIT_VALUE = { food: 2, wood: 1.5, stone: 1.2 };
@@ -53,7 +65,7 @@ function capsFromBuildings(buildings) {
 }
 
 function totalBuildings(buildings) {
-  return BUILDING_KEYS.reduce((sum, key) => sum + buildings[key], 0);
+  return STRUCTURE_KEYS.reduce((sum, key) => sum + (buildings[key] || 0), 0);
 }
 
 export function jobCaps(island) {
@@ -96,6 +108,7 @@ export function createGame() {
       pop: def.start.pop,
       resources: { ...def.start.resources },
       buildings: { ...def.start.buildings },
+      army: 0,
       lastDelta: { food: 0, wood: 0, stone: 0 },
       lastReport: null,
     };
@@ -106,6 +119,7 @@ export function createGame() {
     winner: null,
     result: null,
     islands,
+    middle: { id: TWINROCK.id, name: TWINROCK.name, owner: null, lastBattle: null },
     event: null,
     lastEventType: null,
     lastTrade: null,
@@ -163,7 +177,9 @@ function offerWords(offer) {
 
 export function describeBotPlan(plan, role, state, incomingOffer = null) {
   const workers = displayWorkers(plan, state.islands[role]);
+  const army = displayArmy(plan, state.islands[role]);
   const parts = [`assign ${workers.farm} to farm, ${workers.lumber} to lumber and ${workers.quarry} to quarry`];
+  if (army > 0) parts.push(`send ${army} to the army`);
   parts.push(plan.build && plan.build !== 'none' ? `build a ${BUILDINGS[plan.build].name.toLowerCase()}` : 'build nothing');
   if (role === 'dolphin' && incomingOffer) {
     parts.push(plan.reply === 'accept' ? "accept Qwen's offer" : "reject Qwen's offer");
@@ -281,7 +297,7 @@ function normalizeReply(value) {
   return v === 'accept' || v === 'reject' || v === 'none' ? v : null;
 }
 
-export function sanitizePlan(raw, role, incomingOffer = null) {
+export function sanitizePlan(raw, role, incomingOffer = null, tradeAllowed = true) {
   // "raw" is untrusted model output, so every field is checked and clamped here.
   const issues = [];
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
@@ -302,16 +318,27 @@ export function sanitizePlan(raw, role, incomingOffer = null) {
   let build = 'none';
   if (typeof obj.build === 'string' && obj.build.trim()) {
     const b = obj.build.trim().toLowerCase();
-    if (b === 'none' || BUILDING_KEYS.includes(b)) build = b;
+    if (b === 'none' || STRUCTURE_KEYS.includes(b)) build = b;
     else issues.push('the build choice was not allowed');
   } else if (obj.build !== undefined && obj.build !== null) {
     issues.push('the build choice was not allowed');
   }
 
+  let army = 0;
+  if (obj.army !== undefined && obj.army !== null) {
+    const n = Number(obj.army);
+    if (!Number.isFinite(n) || n < 0) issues.push('the army count was unclear');
+    army = clampInt(obj.army, 0, 30, 0);
+  }
+
   let offer = null;
   if (obj.offer !== undefined && obj.offer !== null) {
-    offer = sanitizeOffer(obj.offer);
-    if (!offer) issues.push('the offer was not valid and was ignored');
+    if (!tradeAllowed) {
+      issues.push('the offer was ignored because both islands need a shipyard first');
+    } else {
+      offer = sanitizeOffer(obj.offer);
+      if (!offer) issues.push('the offer was not valid and was ignored');
+    }
   }
 
   let say = cleanText(obj.say, 160);
@@ -320,7 +347,7 @@ export function sanitizePlan(raw, role, incomingOffer = null) {
     issues.push('the message was empty');
   }
 
-  const plan = { say, workers, build, offer };
+  const plan = { say, workers, build, army, offer };
   if (role === 'dolphin') {
     let reply = normalizeReply(obj.reply);
     if (incomingOffer) {
@@ -376,11 +403,17 @@ export function displayWorkers(plan, island) {
   return clampWorkers(plan.workers, island.pop, plannedCapsFor(island, plan.build));
 }
 
-export function productionFor(islandId, pop, workers, event) {
+export function displayArmy(plan, island) {
+  const workers = displayWorkers(plan, island);
+  const used = workers.farm + workers.lumber + workers.quarry;
+  return clampInt(plan?.army, 0, Math.max(0, island.pop - used), 0);
+}
+
+export function productionFor(islandId, pop, workers, event, army = 0) {
   const drought = Boolean(event && event.type === 'drought' && event.islandId === islandId);
   const farmRate = drought ? DROUGHT_FARM_FOOD : FARM_FOOD;
   const assigned = workers.farm + workers.lumber + workers.quarry;
-  const foragers = Math.max(0, pop - assigned);
+  const foragers = Math.max(0, pop - assigned - clampInt(army, 0, pop, 0));
   return {
     food: foragers + workers.farm * farmRate,
     wood: workers.lumber * LUMBER_PER_WORKER,
@@ -393,11 +426,13 @@ export function productionFor(islandId, pop, workers, event) {
 
 // Work out what would happen to one island this turn under a plan. Does not change state.
 // resourceOverride lets trades or bots test a different starting stock.
-export function forecastIsland(state, id, plan, resourceOverride = null) {
+export function forecastIsland(state, id, plan, resourceOverride = null, battle = null) {
   const island = state.islands[id];
   const res = { ...(resourceOverride || island.resources) };
   const buildings = { ...island.buildings };
-  const popBefore = island.pop;
+  // Battle losses come out before the island works and eats. Battle never takes the last villager.
+  const battleLoss = Math.max(0, Math.min(Math.trunc(Number(battle?.losses) || 0), Math.max(0, island.pop - 1)));
+  const popBefore = island.pop - battleLoss;
 
   let built = null;
   let buildFailed = null;
@@ -420,10 +455,22 @@ export function forecastIsland(state, id, plan, resourceOverride = null) {
 
   const caps = capsFromBuildings(buildings);
   const workers = clampWorkers(plan.workers, popBefore, caps);
-  const prod = productionFor(id, popBefore, workers, state.event);
+  const assignedWorkers = workers.farm + workers.lumber + workers.quarry;
+  const availableForArmy = Math.max(0, popBefore - assignedWorkers);
+  // With a battle, the soldiers who lived through it stay out of work for this turn.
+  const army = battle && Number.isFinite(Number(battle.survivors))
+    ? Math.min(clampInt(battle.survivors, 0, popBefore, 0), availableForArmy)
+    : clampInt(plan.army, 0, availableForArmy, 0);
+  const armySent = battle && Number.isFinite(Number(battle.sent))
+    ? clampInt(battle.sent, 0, state.islands[id].pop, 0)
+    : army;
+  const prod = productionFor(id, popBefore, workers, state.event, army);
   res.food += prod.food;
   res.wood += prod.wood;
   res.stone += prod.stone;
+  const tribute = state.middle?.owner === id ? { ...TWINROCK.tribute } : { wood: 0, stone: 0 };
+  res.wood += tribute.wood;
+  res.stone += tribute.stone;
 
   const wants = needsFor(popBefore);
   const deficits = { food: Math.max(0, wants.food - res.food), wood: Math.max(0, wants.wood - res.wood) };
@@ -452,6 +499,10 @@ export function forecastIsland(state, id, plan, resourceOverride = null) {
     caps,
     workers,
     foragers: prod.foragers,
+    army,
+    armySent,
+    battleLoss,
+    tribute,
     prod,
     wants,
     deficits,
@@ -469,12 +520,22 @@ export function forecastIsland(state, id, plan, resourceOverride = null) {
 
 // ---------- Trading ----------
 
+// Both islands need a shipyard before any trade can happen.
+export function tradeOpen(state) {
+  return ROLES.every((id) => (state.islands[id]?.buildings?.shipyard || 0) > 0);
+}
+
 // Move resources for an accepted offer. Proposer gives offer.give; receiver gives offer.want.
 export function transferForOffer(state, proposer, offer) {
   if (!offer) return { ok: false, code: 'no_offer', error: 'There was no offer to settle.' };
   const receiverId = other(proposer);
   const a = state.islands[proposer];
   const b = state.islands[receiverId];
+  const missing = [a, b].filter((island) => !(island.buildings?.shipyard > 0));
+  if (missing.length) {
+    const who = missing.map((island) => island.island).join(' and ');
+    return { ok: false, code: 'no_shipyard', error: `${who} ${missing.length === 1 ? 'needs' : 'need'} a shipyard before trading.` };
+  }
   if (a.resources[offer.give] < offer.giveAmount) {
     return { ok: false, code: 'proposer_short', error: `${a.ruler} does not have ${offer.giveAmount} ${offer.give}.` };
   }
@@ -510,6 +571,7 @@ function qualityOf(f) {
 
 function shouldAcceptOffer(state, id, basePlan, offer) {
   const island = state.islands[id];
+  if (!tradeOpen(state)) return false;
   if (!offer || island.resources[offer.want] < offer.wantAmount) return false;
   const base = forecastIsland(state, id, basePlan);
   const adjusted = { ...island.resources };
@@ -532,28 +594,49 @@ function planValue(f) {
   return value;
 }
 
-function chooseBotAction(state, id) {
+function chooseBotAction(state, id, army = 0) {
   const island = state.islands[id];
-  const pop = island.pop;
+  // Soldiers do not work, so only the villagers left after the army can take jobs or forage.
+  const pop = Math.max(0, island.pop - army);
   const room = totalBuildings(island.buildings) < MAX_BUILDINGS;
-  const builds = ['none', ...(room ? BUILDING_KEYS.filter((key) => canAfford(island.resources, BUILDINGS[key].cost)) : [])];
+  const builds = ['none', ...(room ? STRUCTURE_KEYS.filter((key) => canAfford(island.resources, BUILDINGS[key].cost)) : [])];
   let best = null;
   for (const build of builds) {
     const caps = plannedCapsFor(island, build);
     for (let farm = 0; farm <= Math.min(caps.farm, pop); farm++) {
       for (let lumber = 0; lumber <= Math.min(caps.lumber, pop - farm); lumber++) {
         for (let quarry = 0; quarry <= Math.min(caps.quarry, pop - farm - lumber); quarry++) {
-          const plan = { workers: { farm, lumber, quarry }, build, offer: null, say: '' };
+          const plan = { workers: { farm, lumber, quarry }, build, army, offer: null, say: '' };
           const forecast = forecastIsland(state, id, plan);
-          // First camp/quarry of a kind opens a new resource; give that choice a nudge.
-          const diversification = (build === 'quarry' && island.buildings.quarry === 0) || (build === 'lumber' && island.buildings.lumber === 0) ? 6 : 0;
-          const value = planValue(forecast) + diversification;
+          // First camp/quarry of a kind opens a new resource; a shipyard opens trade.
+          let nudge = (build === 'quarry' && island.buildings.quarry === 0) || (build === 'lumber' && island.buildings.lumber === 0) ? 6 : 0;
+          if (build === 'shipyard' && island.buildings.shipyard === 0) nudge += 28;
+          const value = planValue(forecast) + nudge;
           if (!best || value > best.value + 1e-9) best = { value, plan, forecast };
         }
       }
     }
   }
   return best;
+}
+
+// Bots keep a light guard on Twinrock and challenge it in a slow rotation, so fighting
+// happens without draining either island.
+function chooseBotArmy(state, id, base) {
+  if (!state.middle) return 0;
+  const island = state.islands[id];
+  const owner = state.middle.owner;
+  const lastSent = state.middle.lastBattle?.sent?.[other(id)] || 0;
+  let wish = 0;
+  if (owner === id) wish = 1;
+  else if (state.turn % 4 === (id === 'qwen' ? 0 : 2)) wish = Math.min(3, lastSent + 1);
+  if (wish <= 0 || island.pop <= 2) return 0;
+  wish = Math.min(wish, island.pop - 2);
+  const choice = chooseBotAction(state, id, wish);
+  if (choice.forecast.deaths.total > 0 || choice.forecast.resources.food < 2) return 0;
+  // Taking Twinrock is worth a little more than the worker who marches.
+  const bonus = owner !== id && wish > lastSent ? 7 : owner === id ? 2 : 0;
+  return choice.value + bonus > base.value + 1e-9 ? wish : 0;
 }
 
 function offerMessage(want, giveAmt, give, wantAmt) {
@@ -563,6 +646,7 @@ function offerMessage(want, giveAmt, give, wantAmt) {
 }
 
 function createBotOffer(state, id, forecast) {
+  if (!tradeOpen(state)) return null;
   const island = state.islands[id];
   const end = forecast.resources;
   // Leave a safety stock, and never promise more than the island holds before production.
@@ -649,22 +733,28 @@ const ACCEPT_LINES = ['A fair deal. Agreed.', 'Agreed. Send it across.', 'Done. 
 const REJECT_LINES = ['Not this time. I cannot spare it.', 'No deal. I need what I have.', 'I must decline, friend.'];
 
 function createBotQwenPlan(state) {
-  const choice = chooseBotAction(state, 'qwen');
+  const base = chooseBotAction(state, 'qwen');
+  const army = chooseBotArmy(state, 'qwen', base);
+  const choice = army > 0 ? chooseBotAction(state, 'qwen', army) : base;
+  const plan = { ...choice.plan, army };
   const offer = createBotOffer(state, 'qwen', choice.forecast);
-  return { ...choice.plan, offer, reply: undefined, say: pick(PLAN_LINES.qwen, state.turn) };
+  return { ...plan, offer, reply: undefined, say: pick(PLAN_LINES.qwen, state.turn) };
 }
 
 function createBotDolphinPlan(state, incomingOffer) {
-  const choice = chooseBotAction(state, 'dolphin');
+  const base = chooseBotAction(state, 'dolphin');
+  const army = chooseBotArmy(state, 'dolphin', base);
+  const choice = army > 0 ? chooseBotAction(state, 'dolphin', army) : base;
+  const plan = { ...choice.plan, army };
   let reply = 'none';
   let offer = null;
   if (incomingOffer) {
-    reply = shouldAcceptOffer(state, 'dolphin', choice.plan, incomingOffer) ? 'accept' : 'reject';
+    reply = shouldAcceptOffer(state, 'dolphin', plan, incomingOffer) ? 'accept' : 'reject';
     if (reply === 'reject') offer = createBotOffer(state, 'dolphin', choice.forecast);
   } else {
     offer = createBotOffer(state, 'dolphin', choice.forecast);
   }
-  return { ...choice.plan, reply, offer, say: pick(PLAN_LINES.dolphin, state.turn + 1) };
+  return { ...plan, reply, offer, say: pick(PLAN_LINES.dolphin, state.turn + 1) };
 }
 
 function createBotQwenReply(state, basePlan, offer) {
@@ -672,6 +762,90 @@ function createBotQwenReply(state, basePlan, offer) {
   return {
     reply: accept ? 'accept' : 'reject',
     say: accept ? pick(ACCEPT_LINES, state.turn) : pick(REJECT_LINES, state.turn + 1),
+  };
+}
+
+// ---------- Twinrock and armies ----------
+
+function armySentBy(island, plan) {
+  return clampInt(plan?.army, 0, Math.max(0, island.pop), 0);
+}
+
+// Settle the marches on Twinrock. The middle island can change hands here, and battle
+// never takes the last villager of an island. Only starvation can empty an island.
+export function resolveBattle(state, qPlan, dPlan) {
+  const sent = {
+    qwen: armySentBy(state.islands.qwen, qPlan),
+    dolphin: armySentBy(state.islands.dolphin, dPlan),
+  };
+  const prevOwner = state.middle.owner;
+  const losses = { qwen: 0, dolphin: 0 };
+  const fought = sent.qwen > 0 && sent.dolphin > 0;
+  const someoneMarched = sent.qwen > 0 || sent.dolphin > 0;
+  let owner = prevOwner;
+
+  if (fought) {
+    // Both sides lose soldiers equal to the smaller army. The larger army keeps the field.
+    const low = Math.min(sent.qwen, sent.dolphin);
+    losses.qwen = low;
+    losses.dolphin = low;
+    owner = sent.qwen === sent.dolphin ? null : sent.qwen > sent.dolphin ? 'qwen' : 'dolphin';
+  } else if (someoneMarched) {
+    owner = sent.qwen > 0 ? 'qwen' : 'dolphin';
+  }
+
+  for (const id of ROLES) {
+    losses[id] = Math.max(0, Math.min(losses[id], Math.max(0, state.islands[id].pop - 1)));
+  }
+  const survivors = { qwen: sent.qwen - losses.qwen, dolphin: sent.dolphin - losses.dolphin };
+  const changed = owner !== prevOwner;
+  const names = { qwen: ISLANDS.qwen.ruler, dolphin: ISLANDS.dolphin.ruler };
+  const soldierWord = (n) => (n === 1 ? 'soldier' : 'soldiers');
+
+  let title;
+  let text;
+  if (fought) {
+    const lossBits = [];
+    if (losses.qwen > 0) lossBits.push(`Qwen lost ${losses.qwen}`);
+    if (losses.dolphin > 0) lossBits.push(`Dolphin lost ${losses.dolphin}`);
+    text = `Qwen sent ${sent.qwen} ${soldierWord(sent.qwen)} and Dolphin sent ${sent.dolphin} ${soldierWord(sent.dolphin)}.`;
+    if (lossBits.length) text += ` ${lossBits.join('; ')}.`;
+    if (owner === null) {
+      title = 'No one holds Twinrock';
+      text += ' Both armies broke, and Twinrock is unclaimed.';
+    } else if (changed) {
+      title = `${names[owner]} takes Twinrock in battle`;
+      text += ` ${names[owner]} holds Twinrock.`;
+    } else {
+      title = `${names[owner]} holds Twinrock in battle`;
+      text += ` ${names[owner]} still holds Twinrock.`;
+    }
+  } else if (changed) {
+    title = `${names[owner]} takes Twinrock`;
+    text = `${names[owner]} marched ${sent[owner]} ${soldierWord(sent[owner])} to Twinrock. Nobody opposed them, so ${names[owner]} takes the island.`;
+  } else if (someoneMarched) {
+    const holder = sent.qwen > 0 ? 'qwen' : 'dolphin';
+    title = `${names[holder]} holds Twinrock`;
+    text = `${names[holder]} marched ${sent[holder]} ${soldierWord(sent[holder])} to hold Twinrock.`;
+  } else {
+    title = owner === null ? 'Twinrock is unclaimed' : `${names[owner]} holds Twinrock`;
+    text = owner === null ? 'Nobody marched on Twinrock.' : `${names[owner]} still holds Twinrock. Nobody marched against them.`;
+  }
+
+  state.middle.owner = owner;
+  state.middle.lastBattle = { turn: state.turn + 1, sent, losses, survivors, owner, fought, text };
+  return {
+    owner,
+    prevOwner,
+    sent,
+    losses,
+    survivors,
+    fought,
+    changed,
+    log: fought || changed,
+    tone: fought ? 'bad' : 'good',
+    title,
+    text,
   };
 }
 
@@ -705,7 +879,7 @@ function handleAiFailure(state, role, error, opts) {
 
 function planEntry(state, role, plan, incomingOffer = null) {
   const island = state.islands[role];
-  const actions = { workers: displayWorkers(plan, island), build: plan.build };
+  const actions = { workers: displayWorkers(plan, island), army: displayArmy(plan, island), build: plan.build };
   if (role === 'dolphin') {
     actions.reply = incomingOffer ? plan.reply : null;
     actions.counter = Boolean(incomingOffer && plan.reply === 'reject' && plan.offer);
@@ -738,13 +912,14 @@ function settleOffer(state, proposer, offer, accepted, responseKind) {
   }
   const result = transferForOffer(state, proposer, offer);
   if (!result.ok) {
+    const noYard = result.code === 'no_shipyard';
     addLog(state, {
       kind: 'decline',
       tone: 'bad',
-      title: 'The deal fell through',
-      text: `${result.error} The trade was cancelled.`,
+      title: noYard ? 'Trade needs shipyards' : 'The deal fell through',
+      text: noYard ? `${result.error} Nothing changed hands.` : `${result.error} The trade was cancelled.`,
     });
-    state.lastTrade = { accepted: false, proposer, receiver: receiverId, text: `${a.ruler}'s deal fell through` };
+    state.lastTrade = { accepted: false, proposer, receiver: receiverId, text: noYard ? `${result.error} No trade.` : `${a.ruler}'s deal fell through` };
     return;
   }
   delete state.declinedOffers[proposer];
@@ -757,12 +932,13 @@ function settleOffer(state, proposer, offer, accepted, responseKind) {
   };
 }
 
-function applyIslandTurn(state, id, plan) {
+function applyIslandTurn(state, id, plan, battle = null) {
   const island = state.islands[id];
-  const f = forecastIsland(state, id, plan);
+  const f = forecastIsland(state, id, plan, null, battle);
   island.resources = f.resources;
   island.buildings = f.buildings;
   island.pop = f.popAfter;
+  island.army = f.armySent;
   island.lastReport = {
     built: f.built,
     buildFailed: f.buildFailed,
@@ -770,6 +946,10 @@ function applyIslandTurn(state, id, plan) {
     workers: f.workers,
     caps: f.caps,
     foragers: f.foragers,
+    army: f.army,
+    armySent: f.armySent,
+    battleLoss: f.battleLoss,
+    tribute: f.tribute,
     prod: f.prod,
     wants: f.wants,
     deficits: f.deficits,
@@ -797,8 +977,14 @@ function ledgerEntry(state, id, f) {
   } else {
     lines.push('Started no new building.');
   }
-  lines.push(`Work: ${f.workers.farm}/${f.caps.farm} farm, ${f.workers.lumber}/${f.caps.lumber} lumber, ${f.workers.quarry}/${f.caps.quarry} quarry; ${f.foragers} foraging.`);
+  if (f.battleLoss > 0) {
+    lines.push(`Army: ${f.armySent} marched to Twinrock; ${f.battleLoss} fell in battle.`);
+  } else if (f.armySent > 0) {
+    lines.push(`Army: ${f.armySent} marched to Twinrock and came home safe.`);
+  }
+  lines.push(`Work: ${f.workers.farm}/${f.caps.farm} farm, ${f.workers.lumber}/${f.caps.lumber} lumber, ${f.workers.quarry}/${f.caps.quarry} quarry; ${f.foragers} foraging and ${f.army} in the army.`);
   lines.push(`Produced ${f.prod.food} food, ${f.prod.wood} wood, ${f.prod.stone} stone.`);
+  if (f.tribute.wood || f.tribute.stone) lines.push(`Twinrock sent ${f.tribute.wood} wood and ${f.tribute.stone} stone.`);
   lines.push(`Ate ${f.wants.food} food and burned ${f.wants.wood} wood.`);
 
   if (f.deficits.food > 0) alerts.push(`${f.deficits.food} food short — ${f.deaths.food} villagers starved.`);
@@ -902,7 +1088,10 @@ export async function playTurn(state, opts = {}) {
     qwen: { ...state.islands.qwen.resources },
     dolphin: { ...state.islands.dolphin.resources },
   };
-  for (const id of ROLES) state.islands[id].lastDelta = { food: 0, wood: 0, stone: 0 };
+  for (const id of ROLES) {
+    state.islands[id].lastDelta = { food: 0, wood: 0, stone: 0 };
+    state.islands[id].army = 0;
+  }
   state.lastTrade = null;
 
   // 1. Event
@@ -938,7 +1127,7 @@ export async function playTurn(state, opts = {}) {
         },
       });
       markModelDone(item, result);
-      const cleaned = sanitizePlan(result.data, 'qwen');
+      const cleaned = sanitizePlan(result.data, 'qwen', null, tradeOpen(state));
       qPlan = cleaned.plan;
       logCleanup(state, 'Qwen', cleaned.issues);
     } catch (error) {
@@ -971,7 +1160,7 @@ export async function playTurn(state, opts = {}) {
         },
       });
       markModelDone(item, result);
-      const cleaned = sanitizePlan(result.data, 'dolphin', qPlan.offer);
+      const cleaned = sanitizePlan(result.data, 'dolphin', qPlan.offer, tradeOpen(state));
       dPlan = cleaned.plan;
       logCleanup(state, 'Dolphin', cleaned.issues);
     } catch (error) {
@@ -995,7 +1184,7 @@ export async function playTurn(state, opts = {}) {
   // 4. Qwen answers Dolphin's offer (or counteroffer)
   if (dPlan.offer) {
     thinking('qwen', 'Qwen is answering Dolphin…');
-    const basePlan = { workers: qPlan.workers, build: qPlan.build };
+    const basePlan = { workers: qPlan.workers, build: qPlan.build, army: qPlan.army };
     let qReply;
     if (useAi) {
       const item = startModelEntry('qwen', 'reply', models.qwen);
@@ -1029,11 +1218,20 @@ export async function playTurn(state, opts = {}) {
     progress();
   }
 
-  // 5. Build, work, eat and grow on both islands
+  // 5. Armies march on Twinrock and fight for the middle island
   thinking('resolve', 'Resolving the turn…');
+  const battle = resolveBattle(state, qPlan, dPlan);
+  if (battle.log) addLog(state, { kind: 'battle', tone: battle.tone, title: battle.title, text: battle.text });
+  progress();
+
+  // 6. Build, work, eat and grow on both islands
   const results = {};
   for (const id of ROLES) {
-    results[id] = applyIslandTurn(state, id, id === 'qwen' ? qPlan : dPlan);
+    results[id] = applyIslandTurn(state, id, id === 'qwen' ? qPlan : dPlan, {
+      sent: battle.sent[id],
+      losses: battle.losses[id],
+      survivors: battle.survivors[id],
+    });
   }
   for (const id of ROLES) {
     const island = state.islands[id];

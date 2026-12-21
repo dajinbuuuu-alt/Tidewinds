@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tidewinds · Qwen vs Dolphin</title>
-  <meta name="description" content="Tidewinds: a 3D real-time survival and trading game between two islands ruled by the local AI models Qwen and Dolphin.">
+  <meta name="description" content="Tidewinds: a 3D real-time survival and trading game between three islands ruled by the local AI models Qwen and Dolphin.">
   <meta name="theme-color" content="#f0e6d3">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/fonts.css">
@@ -35,6 +35,8 @@
     <symbol id="i-scroll" viewBox="0 0 24 24"><path d="M6 4h12v16H6zM9 8h6M9 12h6M9 16h4"/></symbol>
     <symbol id="i-bot" viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 8V4M9 13h.01M15 13h.01M9 16h6M3 12v3M21 12v3"/></symbol>
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 5h12l-2 4 2 4H5"/></symbol>
+    <symbol id="i-army" viewBox="0 0 24 24"><path d="M4 4l12 12M20 4 8 16"/><path d="m14 14 5 5M10 14l-5 5"/><path d="M4 4h3M4 4v3M20 4h-3M20 4v3"/></symbol>
+    <symbol id="i-shipyard" viewBox="0 0 24 24"><path d="M12 3v12M12 5l7 8h-7Z"/><path d="M3 17h18l-3 4H6Z"/><path d="M2 21c2 0 2-1 4-1s2 1 4 1 2-1 4-1 2 1 4 1 2-1 4-1"/></symbol>
     <symbol id="i-crown" viewBox="0 0 24 24"><path d="m3 8 4 3 5-6 5 6 4-3-2 11H5Z"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4L4 9M4 5v4h4M4 13a8 8 0 0 0 14 4l2-2M20 19v-4h-4"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/></symbol>
@@ -97,7 +99,7 @@
 
   <main class="layout" id="layout">
     <section class="world-col" aria-label="3D island world and island totals">
-      <div class="world-viewport" id="worldViewport" tabindex="0" aria-label="3D world with two islands. Drag to rotate, scroll to zoom, and right-drag or use W A S D to move across the water.">
+      <div class="world-viewport" id="worldViewport" tabindex="0" aria-label="3D world with three islands. Drag to rotate, scroll to zoom, and right-drag or use W A S D to move across the water.">
         <div class="world-canvas" id="worldCanvas" aria-hidden="true"></div>
         <div class="world-loading" id="worldLoading"><span class="world-spinner" aria-hidden="true"></span><span>Building the 3D islands…</span></div>
         <div class="world-fallback" id="worldFallback" hidden></div>
@@ -111,8 +113,9 @@
         </div>
 
         <div class="hud-cam" role="group" aria-label="Camera views">
-          <button type="button" class="cam-btn is-active" data-cam="overview" title="Show both islands">Both islands</button>
+          <button type="button" class="cam-btn is-active" data-cam="overview" title="Show all three islands">All islands</button>
           <button type="button" class="cam-btn" data-cam="qwen" title="Fly to Qwen's Forest Isle">Forest Isle</button>
+          <button type="button" class="cam-btn" data-cam="middle" title="Fly to Twinrock, the middle island">Twinrock</button>
           <button type="button" class="cam-btn" data-cam="dolphin" title="Fly to Dolphin's Stonehaven">Stonehaven</button>
         </div>
 
@@ -150,12 +153,14 @@
           <div class="hud-stats">
             <span class="hud-pop"><svg class="icon" aria-hidden="true"><use href="#i-people"></use></svg><strong id="qwenPop">8</strong> of <span id="qwenPopCap">10</span> homes</span>
             <span class="hud-needs">Needs each turn: <strong id="qwenNeeds">8 food · 4 wood</strong></span>
+            <span class="hud-pop hud-army" title="Soldiers sent to Twinrock last turn"><svg class="icon" aria-hidden="true"><use href="#i-army"></use></svg><strong id="qwenArmy">0</strong> army</span>
             <span class="score-chip">Score <strong id="qwenScore">120</strong></span>
           </div>
           <div class="hud-buildings" id="qwenBuildings" aria-label="Qwen's buildings and workers">
             <span class="bld-chip" data-b="farm"><svg class="icon" aria-hidden="true"><use href="#i-farm"></use></svg><span><b>Farm ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
             <span class="bld-chip" data-b="lumber"><svg class="icon" aria-hidden="true"><use href="#i-lumber"></use></svg><span><b>Lumber camp ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
             <span class="bld-chip" data-b="quarry" data-empty="true"><svg class="icon" aria-hidden="true"><use href="#i-quarry"></use></svg><span><b>Quarry ×<span data-b-count>0</span></b><em><span data-b-workers>0</span>/<span data-b-slots>0</span> workers</em></span></span>
+            <span class="bld-chip" data-b="shipyard" data-empty="true"><svg class="icon" aria-hidden="true"><use href="#i-shipyard"></use></svg><span><b>Shipyard ×<span data-b-count>0</span></b><em data-b-note>Unlocks trade</em></span></span>
           </div>
           <p class="hud-foot" id="qwenFoot">Waiting for the first turn.</p>
         </article>
@@ -186,12 +191,14 @@
           <div class="hud-stats">
             <span class="hud-pop"><svg class="icon" aria-hidden="true"><use href="#i-people"></use></svg><strong id="dolphinPop">8</strong> of <span id="dolphinPopCap">10</span> homes</span>
             <span class="hud-needs">Needs each turn: <strong id="dolphinNeeds">8 food · 4 wood</strong></span>
+            <span class="hud-pop hud-army" title="Soldiers sent to Twinrock last turn"><svg class="icon" aria-hidden="true"><use href="#i-army"></use></svg><strong id="dolphinArmy">0</strong> army</span>
             <span class="score-chip">Score <strong id="dolphinScore">125</strong></span>
           </div>
           <div class="hud-buildings" id="dolphinBuildings" aria-label="Dolphin's buildings and workers">
             <span class="bld-chip" data-b="farm"><svg class="icon" aria-hidden="true"><use href="#i-farm"></use></svg><span><b>Farm ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
             <span class="bld-chip" data-b="lumber" data-empty="true"><svg class="icon" aria-hidden="true"><use href="#i-lumber"></use></svg><span><b>Lumber camp ×<span data-b-count>0</span></b><em><span data-b-workers>0</span>/<span data-b-slots>0</span> workers</em></span></span>
             <span class="bld-chip" data-b="quarry"><svg class="icon" aria-hidden="true"><use href="#i-quarry"></use></svg><span><b>Quarry ×<span data-b-count>1</span></b><em><span data-b-workers>2</span>/<span data-b-slots>2</span> workers</em></span></span>
+            <span class="bld-chip" data-b="shipyard" data-empty="true"><svg class="icon" aria-hidden="true"><use href="#i-shipyard"></use></svg><span><b>Shipyard ×<span data-b-count>0</span></b><em data-b-note>Unlocks trade</em></span></span>
           </div>
           <p class="hud-foot" id="dolphinFoot">Waiting for the first turn.</p>
         </article>

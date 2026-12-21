@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createGame, playTurn, rollEvent, forecastIsland, productionFor, clampWorkers, transferForOffer,
   sanitizePlan, sanitizeOffer, sanitizeReply, scoreParts, jobCaps, popCap, addSystemEntry, other, MAX_BUILDINGS,
+  STRUCTURE_KEYS, tradeOpen, resolveBattle, displayArmy,
 } from '../public/game.js';
 
 function sseReply(data) {
@@ -28,7 +29,7 @@ function scripted(values) {
   return () => values[Math.min(i++, values.length - 1)];
 }
 
-test('new game sets up two asymmetric islands', () => {
+test('new game sets up two asymmetric islands, the middle island and no trade yet', () => {
   const g = createGame();
   assert.equal(g.turn, 0);
   assert.equal(g.status, 'playing');
@@ -37,10 +38,13 @@ test('new game sets up two asymmetric islands', () => {
   assert.equal(g.islands.dolphin.pop, 8);
   assert.ok(g.islands.qwen.resources.wood > g.islands.dolphin.resources.wood, 'Qwen should start rich in wood');
   assert.ok(g.islands.dolphin.resources.stone > g.islands.qwen.resources.stone, 'Dolphin should start rich in stone');
-  assert.deepEqual(g.islands.qwen.buildings, { farm: 1, lumber: 1, quarry: 0 });
-  assert.deepEqual(g.islands.dolphin.buildings, { farm: 1, lumber: 0, quarry: 1 });
+  assert.deepEqual(g.islands.qwen.buildings, { farm: 1, lumber: 1, quarry: 0, shipyard: 0 });
+  assert.deepEqual(g.islands.dolphin.buildings, { farm: 1, lumber: 0, quarry: 1, shipyard: 0 });
   assert.deepEqual(jobCaps(g.islands.qwen), { farm: 2, lumber: 2, quarry: 0 });
   assert.equal(popCap(g.islands.qwen), 10);
+  assert.deepEqual(g.middle, { id: 'middle', name: 'Twinrock', owner: null, lastBattle: null });
+  assert.equal(tradeOpen(g), false, 'no trade before both shipyards exist');
+  assert.equal(g.islands.qwen.army, 0);
   assert.equal(g.log.length, 0);
   assert.deepEqual(g.scores, { qwen: 120, dolphin: 125 });
 });
@@ -133,18 +137,30 @@ test('a building is only built when its cost can be paid, and islands stop at th
   assert.equal(fail.buildings.lumber, 1);
 
   const full = createGame();
-  full.islands.qwen.buildings = { farm: 5, lumber: 5, quarry: 4 };
+  full.islands.qwen.buildings = { farm: 5, lumber: 5, quarry: 3, shipyard: 1 };
   full.islands.qwen.resources = { food: 50, wood: 50, stone: 50 };
   const blocked = forecastIsland(full, 'qwen', { workers: { farm: 0, lumber: 0, quarry: 0 }, build: 'farm' });
   assert.equal(blocked.built, null);
   assert.equal(blocked.buildFailed, 'farm');
   assert.equal(blocked.buildFailReason, 'full');
   assert.equal(blocked.buildings.farm, 5);
-  assert.equal(blocked.buildings.farm + blocked.buildings.lumber + blocked.buildings.quarry, MAX_BUILDINGS);
+  assert.equal(STRUCTURE_KEYS.reduce((sum, key) => sum + blocked.buildings[key], 0), MAX_BUILDINGS);
+
+  // A shipyard costs 5 wood and 3 stone and has no job slots.
+  const yard = createGame();
+  const builtYard = forecastIsland(yard, 'qwen', { workers: { farm: 2, lumber: 2, quarry: 0 }, build: 'shipyard' });
+  assert.equal(builtYard.built, 'shipyard');
+  assert.equal(builtYard.buildings.shipyard, 1);
+  assert.equal(builtYard.resources.wood, 9); // 12 - 5 + 6 lumber - 4 burned
+  assert.equal(builtYard.resources.stone, 1); // 4 - 3
+  assert.equal(tradeOpen(yard), false, 'Qwen still needs Dolphin to build one too');
 });
 
-test('trades move resources only when both sides can pay', () => {
+test('trades move resources only when both sides have shipyards and can pay', () => {
   const g = createGame();
+  g.islands.qwen.buildings.shipyard = 1;
+  g.islands.dolphin.buildings.shipyard = 1;
+  assert.equal(tradeOpen(g), true);
   const offer = { give: 'wood', giveAmount: 2, want: 'stone', wantAmount: 3, message: '' };
   assert.equal(transferForOffer(g, 'qwen', offer).ok, true);
   assert.deepEqual(g.islands.qwen.resources, { food: 12, wood: 10, stone: 7 });
@@ -166,6 +182,7 @@ test('model plan clean-up accepts good JSON and repairs or rejects bad fields', 
   const good = sanitizePlan({
     say: '  Wood for stone?  ',
     workers: { farm: 2, lumber: 2, quarry: 0 },
+    army: 2,
     build: 'quarry',
     offer: { give: 'wood', giveAmount: '2', want: 'stone', wantAmount: 3.2, message: '  Fair swap.  ' },
   }, 'qwen');
@@ -174,15 +191,23 @@ test('model plan clean-up accepts good JSON and repairs or rejects bad fields', 
     say: 'Wood for stone?',
     workers: { farm: 2, lumber: 2, quarry: 0 },
     build: 'quarry',
+    army: 2,
     offer: { give: 'wood', giveAmount: 2, want: 'stone', wantAmount: 3, message: 'Fair swap.' },
   });
 
-  const bad = sanitizePlan({ say: '', workers: { farm: -4, lumber: 'lots', quarry: 99 }, build: 'castle', offer: { give: 'wood', giveAmount: 2, want: 'wood', wantAmount: 1 } }, 'dolphin', { give: 'wood', giveAmount: 1, want: 'stone', wantAmount: 1 });
+  const bad = sanitizePlan({ say: '', workers: { farm: -4, lumber: 'lots', quarry: 99 }, army: -3, build: 'castle', offer: { give: 'wood', giveAmount: 2, want: 'wood', wantAmount: 1 } }, 'dolphin', { give: 'wood', giveAmount: 1, want: 'stone', wantAmount: 1 });
   assert.equal(bad.plan.build, 'none');
   assert.deepEqual(bad.plan.workers, { farm: 0, lumber: 0, quarry: 30 });
+  assert.equal(bad.plan.army, 0);
+  assert.ok(bad.issues.some((i) => /army count/.test(i)));
   assert.equal(bad.plan.offer, null);
   assert.equal(bad.plan.reply, 'none');
-  assert.ok(bad.issues.length >= 4);
+  assert.ok(bad.issues.length >= 5);
+
+  // The shipyard is a valid build choice, and islands only have as many soldiers as people.
+  assert.equal(sanitizePlan({ say: 'Yard', workers: {}, build: 'shipyard' }, 'qwen').plan.build, 'shipyard');
+  const g = createGame();
+  assert.equal(displayArmy({ workers: { farm: 2, lumber: 2, quarry: 0 }, army: 9, build: 'none' }, g.islands.qwen), 4);
 
   const accepted = sanitizePlan({ say: 'Yes', workers: {}, build: 'none', reply: 'ACCEPT', offer: null }, 'dolphin', { give: 'wood', giveAmount: 1, want: 'stone', wantAmount: 1 });
   assert.equal(accepted.plan.reply, 'accept');
@@ -192,8 +217,93 @@ test('model plan clean-up accepts good JSON and repairs or rejects bad fields', 
   assert.ok(noOffer.issues.some((i) => i.includes('no offer')));
 
   assert.equal(sanitizePlan(null, 'qwen').plan.workers.farm, 0);
+  assert.equal(sanitizePlan(null, 'qwen').plan.army, 0);
   assert.equal(sanitizeOffer({ give: 'food', giveAmount: 0, want: 'wood', wantAmount: 1 }), null);
   assert.equal(sanitizeOffer({ give: 'gold', giveAmount: 1, want: 'wood', wantAmount: 1 }), null);
+});
+
+test('trade needs a shipyard on both islands first, and offers are stripped until then', () => {
+  const g = createGame();
+  const offer = { give: 'wood', giveAmount: 2, want: 'stone', wantAmount: 3, message: '' };
+  const start = JSON.stringify([g.islands.qwen.resources, g.islands.dolphin.resources]);
+  const neither = transferForOffer(g, 'qwen', offer);
+  assert.equal(neither.ok, false);
+  assert.equal(neither.code, 'no_shipyard');
+  assert.match(neither.error, /Forest Isle and Stonehaven need a shipyard before trading\./);
+
+  g.islands.qwen.buildings.shipyard = 1;
+  const oneSide = transferForOffer(g, 'qwen', offer);
+  assert.equal(oneSide.ok, false);
+  assert.equal(oneSide.code, 'no_shipyard');
+  assert.match(oneSide.error, /^Stonehaven needs a shipyard before trading\./);
+  assert.equal(JSON.stringify([g.islands.qwen.resources, g.islands.dolphin.resources]), start, 'no goods move without shipyards');
+
+  // Models cannot sneak an offer past the shipyard rule.
+  const stripped = sanitizePlan({ say: 'Trade?', workers: {}, build: 'none', offer }, 'qwen', null, false);
+  assert.equal(stripped.plan.offer, null);
+  assert.ok(stripped.issues.some((i) => /shipyard/.test(i)));
+  const kept = sanitizePlan({ say: 'Trade?', workers: {}, build: 'none', offer }, 'qwen', null, true);
+  assert.deepEqual(kept.plan.offer, offer);
+
+  g.islands.dolphin.buildings.shipyard = 1;
+  assert.equal(tradeOpen(g), true);
+  assert.equal(transferForOffer(g, 'qwen', offer).ok, true);
+});
+
+test('soldiers do not work, battles decide who holds Twinrock, and the holder gets wood and stone', () => {
+  const g = createGame();
+  const f = forecastIsland(g, 'qwen', { workers: { farm: 2, lumber: 2, quarry: 0 }, build: 'none', army: 2 });
+  assert.equal(f.army, 2);
+  assert.equal(f.foragers, 2);
+  assert.equal(f.prod.food, 6); // 2 foragers + 2 farm workers * 2
+  assert.equal(f.resources.food, 10); // 12 + 6 - 8 eaten
+  assert.equal(f.resources.wood, 14); // 12 + 6 lumber - 4 burned
+
+  // Qwen sends 2, Dolphin sends 1: both lose 1, Qwen keeps 1 and takes Twinrock.
+  const battle = resolveBattle(g, { army: 2 }, { army: 1 });
+  assert.equal(battle.fought, true);
+  assert.equal(g.middle.owner, 'qwen');
+  assert.deepEqual(battle.sent, { qwen: 2, dolphin: 1 });
+  assert.deepEqual(battle.losses, { qwen: 1, dolphin: 1 });
+  assert.deepEqual(battle.survivors, { qwen: 1, dolphin: 0 });
+  assert.equal(battle.changed, true);
+  assert.match(battle.title, /Qwen takes Twinrock in battle/);
+  assert.match(battle.text, /Qwen lost 1; Dolphin lost 1/);
+
+  // With Twinrock held, Qwen gets +2 wood and +2 stone in the same turn.
+  const held = forecastIsland(g, 'qwen', { workers: { farm: 2, lumber: 2, quarry: 0 }, build: 'none', army: 0 }, null, { sent: 2, losses: 1, survivors: 1 });
+  assert.deepEqual(held.tribute, { wood: 2, stone: 2 });
+  assert.equal(held.armySent, 2);
+  assert.equal(held.battleLoss, 1);
+  assert.equal(held.popBefore, 7); // 8 villagers minus the soldier who fell
+  assert.equal(held.popAfter, 8); // then a new villager arrives
+  assert.deepEqual(held.resources, { food: 11, wood: 16, stone: 6 }); // 12+6+2-4 wood, 4+2 stone
+
+  // Equal armies wipe each other out and leave Twinrock unclaimed.
+  const tie = resolveBattle(g, { army: 2 }, { army: 2 });
+  assert.equal(g.middle.owner, null);
+  assert.deepEqual(tie.losses, { qwen: 2, dolphin: 2 });
+  assert.equal(tie.fought, true);
+  assert.match(tie.title, /No one holds Twinrock/);
+
+  // One side only: it takes or holds without losses. A quiet guard updates the record without a log.
+  const solo = resolveBattle(g, { army: 1 }, { army: 0 });
+  assert.equal(g.middle.owner, 'qwen');
+  assert.deepEqual(solo.losses, { qwen: 0, dolphin: 0 });
+  assert.equal(solo.fought, false);
+  assert.equal(solo.changed, true);
+  assert.equal(solo.log, true);
+  const guard = resolveBattle(g, { army: 1 }, { army: 0 });
+  assert.equal(guard.changed, false);
+  assert.equal(guard.log, false);
+
+  // Battle never takes the last villager of an island.
+  const last = createGame();
+  last.islands.qwen.pop = 1;
+  const lastStand = resolveBattle(last, { army: 1 }, { army: 3 });
+  assert.equal(lastStand.losses.qwen, 0);
+  assert.equal(lastStand.losses.dolphin, 1);
+  assert.equal(last.middle.owner, 'dolphin');
 });
 
 test('model trade replies only accept or reject', () => {
@@ -330,9 +440,26 @@ test('a long bot game runs past turn 12 with no turn limit, and trade and disast
   for (const id of ['qwen', 'dolphin']) {
     const isl = g.islands[id];
     assert.ok(isl.pop > 0 && isl.pop <= popCap(isl));
-    assert.ok(isl.buildings.farm + isl.buildings.lumber + isl.buildings.quarry <= MAX_BUILDINGS);
+    assert.equal(isl.buildings.shipyard, 1, 'both bots build a shipyard for trade');
+    assert.ok(STRUCTURE_KEYS.reduce((sum, key) => sum + isl.buildings[key], 0) <= MAX_BUILDINGS);
     for (const r of ['food', 'wood', 'stone']) assert.ok(Number.isInteger(isl.resources[r]) && isl.resources[r] >= 0);
   }
+  assert.ok(g.log.filter((e) => e.kind === 'battle').length > 0, 'the armies fight for Twinrock');
+  assert.ok(g.log.filter((e) => e.kind === 'battle' && e.turn > 30).length > 0, 'fighting keeps happening late in the game');
+  assert.ok(g.log.some((e) => e.kind === 'ai' && e.actions?.army > 0), 'plans show soldiers marching');
+});
+
+test('bots build shipyards before they trade, and no trade talk happens earlier', async () => {
+  const g = createGame();
+  const rng = seeded(7);
+  for (let i = 0; i < 4; i += 1) await playTurn(g, { mode: 'bot', rng });
+  const earlyTrade = g.log.filter((e) => e.turn <= 2 && (e.kind === 'deal' || e.kind === 'decline' || e.offer || e.reply));
+  assert.equal(earlyTrade.length, 0, 'no offer or deal before both shipyards are ready');
+  assert.equal(g.islands.qwen.buildings.shipyard, 1);
+  assert.equal(g.islands.dolphin.buildings.shipyard, 1);
+  assert.equal(tradeOpen(g), true);
+  assert.ok(g.log.some((e) => e.kind === 'battle'), 'a bot army marches on Twinrock');
+  assert.ok(g.log.some((e) => e.turn >= 3 && (e.kind === 'deal' || e.kind === 'decline' || e.offer)), 'trade talk starts once both shipyards exist');
 });
 
 test('many long bot games never produce negative stock, invalid workers, extra buildings or missing logs', async () => {
@@ -348,7 +475,7 @@ test('many long bot games never produce negative stock, invalid workers, extra b
         const isl = g.islands[id];
         for (const r of ['food', 'wood', 'stone']) assert.ok(Number.isInteger(isl.resources[r]) && isl.resources[r] >= 0, `seed ${seed}: bad ${id} ${r}`);
         assert.ok(Number.isInteger(isl.pop) && isl.pop >= 0 && isl.pop <= popCap(isl), `seed ${seed}: bad ${id} pop`);
-        assert.ok(isl.buildings.farm + isl.buildings.lumber + isl.buildings.quarry <= MAX_BUILDINGS, `seed ${seed}: too many buildings`);
+        assert.ok(STRUCTURE_KEYS.reduce((sum, key) => sum + isl.buildings[key], 0) <= MAX_BUILDINGS, `seed ${seed}: too many buildings`);
         assert.ok(isl.lastReport, `seed ${seed}: missing report`);
         for (const key of ['farm', 'lumber', 'quarry']) {
           assert.ok(isl.lastReport.workers[key] >= 0 && isl.lastReport.workers[key] <= isl.lastReport.caps[key], `seed ${seed}: bad workers`);

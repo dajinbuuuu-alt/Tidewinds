@@ -50,7 +50,7 @@ async function startMockOllama() {
           res.write(JSON.stringify({ model: parsed.model, message: { role: 'assistant', content: '', thinking: 'Step one. ' }, done: false }) + '\n');
           res.write(JSON.stringify({ model: parsed.model, message: { role: 'assistant', content: '', thinking: 'Step two.' }, done: false }) + '\n');
           res.write(JSON.stringify({ model: parsed.model, message: { role: 'assistant', content: '{"say":"hello","workers":{"farm":2,"lumber":2,"quarry":0},"build":"none","offer":null}' }, done: false }) + '\n');
-          res.end(JSON.stringify({ model: parsed.model, done: true }) + '\n');
+          res.end(JSON.stringify({ model: parsed.model, done: true, done_reason: 'stop' }) + '\n');
           return;
         }
         if (parsed.model === 'empty:1b') return send(200, { message: { role: 'assistant', content: '' } });
@@ -90,7 +90,7 @@ test('server proxies Ollama tags, chat and model errors', async (t) => {
   assert.equal(mock.seen[0].think, false);
   assert.equal(mock.seen[0].model, 'qwen3-abliterated:8b');
   assert.equal(mock.seen[0].options.temperature, 0.6);
-  assert.ok(mock.seen[0].options.num_predict <= 300);
+  assert.equal(mock.seen[0].options.num_predict, 400);
   assert.deepEqual(mock.seen[0].options.num_ctx, 2048);
 
   // Dolphin does not request the Qwen-only "think" flag.
@@ -129,13 +129,13 @@ test('server proxies Ollama tags, chat and model errors', async (t) => {
   assert.ok(streamBody.includes('"type":"thinking","text":"Step one. "'));
   assert.ok(streamBody.includes('"type":"thinking","text":"Step two."'));
   assert.ok(streamBody.includes('"type":"content","text":"{\\"say\\":\\"hello\\"'));
-  assert.ok(streamBody.includes('"type":"done"'));
+  assert.ok(streamBody.includes('"type":"done","reason":"stop"'), 'the finish reason is forwarded so a cut-off answer can be spotted');
   const qwenStreamCall = mock.seen.at(-1);
   assert.equal(qwenStreamCall.stream, true);
   assert.equal(qwenStreamCall.think, true);
   assert.equal(qwenStreamCall.format, 'json');
-  assert.equal(qwenStreamCall.options.num_predict, 1000);
-  assert.equal(qwenStreamCall.options.num_ctx, 4096);
+  assert.equal(qwenStreamCall.options.num_predict, 4096, 'thinking models get room for reasoning and the JSON answer');
+  assert.equal(qwenStreamCall.options.num_ctx, 8192);
 
   // Non-thinking models stream raw prose + JSON, so no JSON-only format flag and more room to write.
   const rawRes = await fetch(`${base}/api/ollama/chat/stream`, {
@@ -149,7 +149,7 @@ test('server proxies Ollama tags, chat and model errors', async (t) => {
   assert.equal('format' in rawCall, false);
   assert.equal('think' in rawCall, false);
   assert.equal(rawCall.options.num_ctx, 4096);
-  assert.equal(rawCall.options.num_predict, 420);
+  assert.equal(rawCall.options.num_predict, 900);
 
   // Reasoning fields other than message.thinking are forwarded as thinking, and a reasoning-only
   // stream is not treated as an empty reply by the server.
